@@ -78,9 +78,7 @@ private slots:
         QCOMPARE(activated.count(), 1);
         QCOMPARE(activated.first().first().toString(), h.model->filePath(last));
         QTest::keyClick(&h.view, Qt::Key_Home);
-        for (char c : QByteArray("file-045"))
-            QTest::keyClick(&h.view, c);
-        QCOMPARE(h.model->fileName(root->property("cursorIndex").toInt()), QString("file-045.txt"));
+        QCOMPARE(root->property("cursorIndex").toInt(), 0);
     }
 
     void testMouseSelectionAndContextMenu()

@@ -5094,6 +5094,7 @@ private slots:
                     && secondary.value<QQuickItem *>());
         auto *view = secondary.value<QQuickItem *>();
         QTRY_VERIFY(view->width() > 0 && view->height() > 0);
+        QTRY_COMPARE(app.window->property("splitTransitionProgress").toReal(), 1.0);
         auto *fileOps = qobject_cast<FileOperations *>(
             app.engine.rootContext()->contextProperty("fileOps").value<QObject *>());
         QVERIFY(fileOps);
