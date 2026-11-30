@@ -93,7 +93,7 @@ HyprFM is a Qt6/QML file manager designed to feel native on Hyprland: lightweigh
 
 ### Navigation & input
 
-- **Full keyboard navigation**: arrows, vim-friendly shortcuts, type-ahead search
+- **Full keyboard navigation**: arrows, vim-friendly shortcuts, and live filename filtering
 - **Tabs** with independent history per pane
 - **Path bar** with breadcrumbs and inline editing: click the current folder or
   empty space, or press `Ctrl+L`. Type an absolute path, `~/...`, or a folder
@@ -315,7 +315,7 @@ and interactive HTML and Markdown footnotes have limited support.
 | `Ctrl+Return` | Open in a new tab |
 | `Ctrl+Shift+Return` | Open in the split pane |
 | `Ctrl+D` | Add the selected folder (or the current one) to Favourites; also in the right-click menu |
-| `Type any letter` | Type-ahead jump to file |
+| `Type a filename fragment` | Show a live filename filter with highlighted matches. Press `Esc` to clear it |
 
 ### Views
 

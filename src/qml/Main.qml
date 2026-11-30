@@ -47,6 +47,10 @@ ApplicationWindow {
     property string transferDestinationPath: ""
     property var transferReservedTargets: ({})
     property bool paneFocusScheduled: false
+    readonly property bool editingFolderFilter: {
+        const view = activeFileView()
+        return !!view && view.editingFolderFilter
+    }
     // Archive being unlocked right now; {path, dest}. dest is empty when the
     // password only feeds the preview (QuickPreview refresh).
     property var passwordDialogContext: null
@@ -665,6 +669,8 @@ ApplicationWindow {
     }
 
     function clearPaneSearch(pane) {
+        const view = fileViewForPane(pane)
+        if (view) view.closeFolderFilter()
         clearPaneDebounce(pane)
         setPaneSearchMode(pane, false)
         setPaneFilterPanelOpen(pane, false)
@@ -674,6 +680,11 @@ ApplicationWindow {
     }
 
     function paneModel(pane) {
+        const view = fileViewForPane(pane)
+        return view ? view.displayedModel : paneListingModel(pane)
+    }
+
+    function paneListingModel(pane) {
         if (root.paneIsRecents(pane))
             return recentFiles
 
@@ -745,6 +756,7 @@ ApplicationWindow {
     function shouldFocusActivePane() {
         return root.active
             && !root.searchMode
+            && !root.editingFolderFilter
             && !toolbar.pathEditing
             && !(root.bulkRenameDialog && root.bulkRenameDialog.visible)
             && !(root.remoteConnectDialog && root.remoteConnectDialog.visible)
@@ -1224,6 +1236,9 @@ ApplicationWindow {
 
     function activeItemCount() {
         if (root.paneIsComputer(activePane)) return computerModel.count
+        const view = activeFileView()
+        if (view && view.folderFilterActive)
+            return view.folderFilterModel.count
         if (root.paneIsRecents(activePane))
             return recentFiles.count
         if (root.paneShowsSearchResults(activePane))
@@ -1234,6 +1249,9 @@ ApplicationWindow {
     }
 
     function activeFolderCount() {
+        const view = activeFileView()
+        if (view && view.folderFilterActive)
+            return 0
         if (root.paneIsComputer(activePane) || root.paneIsRecents(activePane) || root.paneShowsSearchResults(activePane))
             return 0
 
@@ -1571,7 +1589,8 @@ ApplicationWindow {
     function createAndNameInline(parentPath, isFolder) {
         const view = root.inlineEditView()
         if (!view || parentPath !== root.panePath(root.activePane)
-                || root.paneIsRecents(root.activePane) || root.paneShowsSearchResults(root.activePane))
+                || root.paneIsRecents(root.activePane) || root.paneShowsSearchResults(root.activePane)
+                || root.activeFileView().folderFilterActive)
             return false
         const name = root.uniqueChildName(parentPath, isFolder ? "New Folder" : "New File")
         const created = root.joinChildPath(parentPath, name)
@@ -3910,6 +3929,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Backspace"
+        enabled: !root.editingFolderFilter
         onActivated: root.goActivePaneBack()
     }
 
@@ -4107,6 +4127,7 @@ ApplicationWindow {
     // File operations
     Shortcut {
         sequence: config.shortcutMap["copy"]
+        enabled: !root.editingFolderFilter
         onActivated: {
             var paths = getSelectedPaths()
             if (paths.length > 0) clipboard.copy(paths)
@@ -4115,6 +4136,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["cut"]
+        enabled: !root.editingFolderFilter
         onActivated: {
             var paths = getSelectedPaths()
             if (paths.length > 0) clipboard.cut(paths)
@@ -4123,6 +4145,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["paste"]
+        enabled: !root.editingFolderFilter
         onActivated: {
             if (!clipboard.hasContent && !fileOps.hasClipboardImage()) return
             if (root.paneIsRecents(activePane)) return
@@ -4134,6 +4157,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["trash"]
+        enabled: !root.editingFolderFilter
         onActivated: {
             var paths = getSelectedPaths()
             if (paths.length === 0) return
@@ -4148,6 +4172,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["permanent_delete"]
+        enabled: !root.editingFolderFilter
         onActivated: {
             var paths = getSelectedPaths()
             if (paths.length > 0) {
@@ -4159,16 +4184,19 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["undo"]
+        enabled: !root.editingFolderFilter
         onActivated: { if (undoManager.canUndo) undoManager.undo() }
     }
 
     Shortcut {
         sequence: config.shortcutMap["redo"]
+        enabled: !root.editingFolderFilter
         onActivated: { if (undoManager.canRedo) undoManager.redo() }
     }
 
     Shortcut {
         sequence: config.shortcutMap["select_all"]
+        enabled: !root.editingFolderFilter
         onActivated: {
             var view = root.activeFileView()
             if (view) view.selectAll()
@@ -4236,6 +4264,7 @@ ApplicationWindow {
     // Quick preview (spacebar)
     Shortcut {
         sequence: config.shortcutMap["quick_preview"]
+        enabled: !root.editingFolderFilter
         onActivated: {
             if (root.quickPreview && root.quickPreview.active) {
                 root.quickPreview.active = false
@@ -4842,7 +4871,9 @@ ApplicationWindow {
                                 objectName: "primaryFileView"
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                fileModel: root.paneModel("primary")
+                                fileModel: root.paneListingModel("primary")
+                                folderFilterModel: folderFilter
+                                folderFilterEnabled: !root.paneSearchMode("primary")
                                 loadError: root.paneIsRecents("primary") || root.paneShowsSearchResults("primary")
                                     ? "" : root.paneBaseModel("primary").loadError
                                 viewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
@@ -4958,7 +4989,9 @@ ApplicationWindow {
                                         : 0
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    fileModel: root.paneModel("secondary")
+                                    fileModel: root.paneListingModel("secondary")
+                                    folderFilterModel: splitFolderFilter
+                                    folderFilterEnabled: !root.paneSearchMode("secondary")
                                     loadError: root.paneIsRecents("secondary") || root.paneShowsSearchResults("secondary")
                                         ? "" : root.paneBaseModel("secondary").loadError
                                     viewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
