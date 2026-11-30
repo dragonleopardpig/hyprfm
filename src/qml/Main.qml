@@ -491,11 +491,12 @@ ApplicationWindow {
 
         property string title: ""
         property bool activePaneHeader: false
+        property int viewZoomPercent: 0
         // A press on the header bar makes its pane the active one.
         signal activated()
 
         Layout.fillWidth: true
-        Layout.preferredHeight: 34
+        Layout.preferredHeight: Math.max(34, paneTitle.implicitHeight + 8)
 
         MouseArea {
             anchors.fill: parent
@@ -518,15 +519,32 @@ ApplicationWindow {
         }
 
         Text {
-            anchors.fill: parent
+            id: paneTitle
+            anchors.left: parent.left
+            anchors.right: paneZoomLabel.left
+            anchors.verticalCenter: parent.verticalCenter
             anchors.leftMargin: 12
-            anchors.rightMargin: 12
+            anchors.rightMargin: paneZoomLabel.visible ? 8 : 0
             text: splitPaneHeader.title
             color: splitPaneHeader.activePaneHeader ? Theme.accent : Theme.text
             font.pointSize: Theme.fontNormal
             font.weight: Font.DemiBold
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
+        }
+
+        Text {
+            id: paneZoomLabel
+            objectName: "viewZoomLabel"
+            visible: splitPaneHeader.viewZoomPercent > 0
+            width: visible ? implicitWidth : 0
+            anchors.right: parent.right
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("Zoom %1%").arg(splitPaneHeader.viewZoomPercent)
+            Accessible.name: qsTr("File view zoom %1%").arg(splitPaneHeader.viewZoomPercent)
+            color: Theme.subtext
+            font.pointSize: Theme.fontSmall
         }
     }
 
@@ -4854,12 +4872,12 @@ ApplicationWindow {
                             spacing: 0
 
                             SplitPaneHeader {
-                                Layout.preferredHeight: visible ? 34 : 0
                                 visible: root.splitViewPresented
                                 objectName: "primaryPaneHeader"
                                 onActivated: root.setActivePane("primary")
                                 title: root.paneDisplayName("primary")
                                 activePaneHeader: root.activePane === "primary"
+                                viewZoomPercent: primaryFileViewContainer.viewZoomPercent
                             }
 
                             FileViewContainer {
@@ -4978,6 +4996,7 @@ ApplicationWindow {
                                     onActivated: root.setActivePane("secondary")
                                     title: root.paneDisplayName("secondary")
                                     activePaneHeader: root.activePane === "secondary"
+                                    viewZoomPercent: secondaryFileViewContainer.viewZoomPercent
                                 }
 
                                 FileViewContainer {
@@ -5051,6 +5070,7 @@ ApplicationWindow {
                 StatusBar {
                     objectName: "statusBar"
                     Layout.fillWidth: true
+                    viewZoomPercent: root.splitViewPresented ? 0 : primaryFileViewContainer.viewZoomPercent
                     itemCount: root.activeItemCount()
                     itemSummary: root.paneIsComputer(activePane) ? computerModel.count + (computerModel.count === 1 ? " drive" : " drives") : ""
                     folderCount: root.activeFolderCount()

@@ -422,6 +422,9 @@ private slots:
         const qreal fontSize = text->property("font").value<QFont>().pointSizeF();
         const int fileRowSize = app.sessionState->rowHeightMiller();
         const int gridZoom = app.sessionState->gridColumns();
+        auto *viewZoom = App::findItem(app.item("statusBar"), "viewZoomLabel");
+        QVERIFY(viewZoom);
+        const QString fileZoomText = viewZoom->property("text").toString();
         auto *slider = App::findItem(controls, "previewZoomSlider");
         QVERIFY(slider);
         QVERIFY(QMetaObject::invokeMethod(slider, "moved", Q_ARG(qreal, 2.0)));
@@ -429,6 +432,7 @@ private slots:
         QTRY_COMPARE(text->property("font").value<QFont>().pointSizeF(), fontSize * 2);
         QCOMPARE(app.sessionState->rowHeightMiller(), fileRowSize);
         QCOMPARE(app.sessionState->gridColumns(), gridZoom);
+        QCOMPARE(viewZoom->property("text").toString(), fileZoomText);
         QVERIFY(QMetaObject::invokeMethod(controls, "setFactor", Q_ARG(QVariant, 99)));
         QCOMPARE(controls->property("factor").toReal(), 4.0);
         QVERIFY(QMetaObject::invokeMethod(controls, "setFactor", Q_ARG(QVariant, 0)));
@@ -3683,8 +3687,11 @@ private slots:
         QTRY_VERIFY(container->property("gridViewItem").value<QQuickItem *>());
         auto *grid = container->property("gridViewItem").value<QQuickItem *>();
         QTRY_VERIFY(grid->property("count").toInt() >= 6);
+        auto *zoomLabel = App::findItem(app.item("statusBar"), "viewZoomLabel");
+        QVERIFY(zoomLabel && zoomLabel->isVisible());
         QVERIFY(QMetaObject::invokeMethod(grid, "setZoomIconSize", Q_ARG(QVariant, 184), Q_ARG(QVariant, false)));
         QTRY_COMPARE(grid->property("iconSize").toInt(), 184);
+        QCOMPARE(zoomLabel->property("text").toString(), QString("Zoom 100%"));
         app.window->grabWindow();
 
         const auto iconImages = [&]() {
@@ -3714,6 +3721,7 @@ private slots:
         };
         wheel(QPoint(0, 120), QPoint());
         QCOMPARE(qRound(grid->property("zoomIconSize").toDouble()), qRound(184 * 1.15));
+        QCOMPARE(zoomLabel->property("text").toString(), QString("Zoom 115%"));
         // Animated: right after the notch the drawn size has not jumped yet.
         QVERIFY(grid->property("iconSize").toInt() < qRound(184 * 1.15));
         // Mid-zoom the URL is unchanged, so nothing reloads...
@@ -3767,8 +3775,12 @@ private slots:
         QVariantMap settings;
         settings.insert(QStringLiteral("gridFixedColumns"), true);
         QMetaObject::invokeMethod(config, "saveSettings", Q_ARG(QVariantMap, settings));
-        app.window->resize(1100, 700);
+        app.window->resize(1600, 700);
+        QTRY_VERIFY(grid->width() >= 980);
         QTRY_COMPARE(grid->property("effectiveColumnCount").toInt(), 4);
+        auto *zoomLabel = App::findItem(app.item("statusBar"), "viewZoomLabel");
+        QVERIFY(zoomLabel && zoomLabel->isVisible());
+        QTRY_COMPARE(zoomLabel->property("text").toString(), QString("Zoom 175%"));
         const int fixedWideIcon = grid->property("iconSize").toInt();
         app.window->resize(900, 700);
         QTRY_VERIFY(grid->property("iconSize").toInt() < fixedWideIcon);
@@ -3872,6 +3884,15 @@ private slots:
         QVERIFY(app.load());
         QVERIFY(app.tabModel->activeTab());
         QCOMPARE(app.tabModel->activeTab()->viewMode(), QString("grid"));
+        configOf(app)->saveSettings({{"fontSize", 10}});
+        app.sessionState->setGridIconSize(230);
+        app.sessionState->setRowHeightMiller(42);
+        app.sessionState->setRowHeightDetailed(35);
+        app.sessionState->setRowHeightCompact(49);
+        app.sessionState->applyZoomToAllPanes();
+        auto *zoomLabel = App::findItem(app.item("statusBar"), "viewZoomLabel");
+        QVERIFY(zoomLabel && zoomLabel->isVisible());
+        QTRY_COMPARE(zoomLabel->property("text").toString(), QString("Zoom 125%"));
 
         auto button = [&](const char *mode) {
             return app.item(QStringLiteral("viewModeButton_") + QLatin1String(mode));
@@ -3888,19 +3909,23 @@ private slots:
         QTRY_COMPARE(app.tabModel->activeTab()->viewMode(), QString("miller"));
         QTRY_VERIFY(miller->property("current").toBool());
         QVERIFY(!grid->property("current").toBool());
+        QTRY_COMPARE(zoomLabel->property("text").toString(), QString("Zoom 150%"));
 
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(detailed));
         QTRY_COMPARE(app.tabModel->activeTab()->viewMode(), QString("detailed"));
+        QTRY_COMPARE(zoomLabel->property("text").toString(), QString("Zoom 125%"));
 
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(compact));
         QTRY_COMPARE(app.tabModel->activeTab()->viewMode(), QString("compact"));
         QTRY_VERIFY(compact->property("current").toBool());
+        QTRY_COMPARE(zoomLabel->property("text").toString(), QString("Zoom 175%"));
 
         // The Ctrl+1/2/3/4 shortcuts still drive the same state, so the toolbar
         // has to follow them too.
         QTest::keyClick(app.window, Qt::Key_1, Qt::ControlModifier);
         QTRY_COMPARE(app.tabModel->activeTab()->viewMode(), QString("grid"));
         QTRY_VERIFY(grid->property("current").toBool());
+        QTRY_COMPARE(zoomLabel->property("text").toString(), QString("Zoom 125%"));
         QTest::keyClick(app.window, Qt::Key_4, Qt::ControlModifier);
         QTRY_COMPARE(app.tabModel->activeTab()->viewMode(), QString("compact"));
         QTRY_VERIFY(compact->property("current").toBool());
@@ -3955,6 +3980,13 @@ private slots:
         QTest::qWait(50);
         QCOMPARE(other->property("rowHeight").toInt(), 36);
         QCOMPARE(app.sessionState->rowHeightCompact(), 38);
+        auto *primaryZoom = App::findItem(app.item("primaryPaneHeader"), "viewZoomLabel");
+        auto *secondaryZoom = App::findItem(app.item("secondaryPaneHeader"), "viewZoomLabel");
+        QVERIFY(primaryZoom && secondaryZoom);
+        QTRY_VERIFY(primaryZoom->isVisible() && secondaryZoom->isVisible());
+        QCOMPARE(primaryZoom->property("text").toString(), QString("Zoom 136%"));
+        QCOMPARE(secondaryZoom->property("text").toString(), QString("Zoom 129%"));
+        QVERIFY(!App::findItem(app.item("statusBar"), "viewZoomLabel")->isVisible());
 
         QVERIFY(QMetaObject::invokeMethod(app.window, "setActivePane", Q_ARG(QVariant, QStringLiteral("primary"))));
         QVERIFY(QMetaObject::invokeMethod(app.window, "openSearch"));
@@ -4458,6 +4490,9 @@ private slots:
         QTRY_VERIFY(view->isVisible());
         QTRY_VERIFY(savedRowHeight(app, viewMode) > 0);
         const int before = savedRowHeight(app, viewMode);
+        auto *zoomLabel = App::findItem(app.item("statusBar"), "viewZoomLabel");
+        QVERIFY(zoomLabel && zoomLabel->isVisible());
+        QCOMPARE(zoomLabel->property("text").toString(), QString("Zoom 100%"));
         app.window->grabWindow();
         const QPoint point = viewMode == "miller"
             ? view->mapToScene(QPointF(view->width() * 0.45, 80)).toPoint()
@@ -4468,6 +4503,7 @@ private slots:
         QCoreApplication::sendEvent(app.window, &rows);
         QTRY_COMPARE(savedRowHeight(app, viewMode), before + 2);
         QCOMPARE(view->property("rowHeight").toInt(), before + 2);
+        QCOMPARE(zoomLabel->property("text").toString(), QString("Zoom 107%"));
         QCOMPARE(config->fontSize(), 10.0);
 
         QWheelEvent text(point, app.window->mapToGlobal(point), {}, QPoint(0, 120), Qt::NoButton,
@@ -4475,6 +4511,7 @@ private slots:
         QCoreApplication::sendEvent(app.window, &text);
         QTRY_COMPARE(config->fontSize(), 11.0);
         QCOMPARE(savedRowHeight(app, viewMode), before + 2);
+        QCOMPARE(zoomLabel->property("text").toString(), QString("Zoom 107%"));
     }
 
     // ── Split view and Computer ─────────────────────────────────────────
@@ -4554,6 +4591,8 @@ private slots:
         ComputerModel *model = nullptr;
         auto *view = showFakeComputer(app, drives, &model);
         QVERIFY(view);
+        auto *zoomLabel = App::findItem(app.item("statusBar"), "viewZoomLabel");
+        QVERIFY(zoomLabel && !zoomLabel->isVisible());
         const int data = driveIndex(model, "Data");
         const int usb = driveIndex(model, "USB A");
         QVERIFY(data >= 0 && usb >= 0);
