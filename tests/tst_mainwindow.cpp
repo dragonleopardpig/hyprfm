@@ -438,8 +438,11 @@ private slots:
     void testScratchpadInSplitAndPreviews_data()
     {
         QTest::addColumn<QString>("surface");
-        QTest::newRow("split") << QString("split");
-        QTest::newRow("columns") << QString("columns");
+        QTest::newRow("grid") << QString("grid");
+        QTest::newRow("detailed") << QString("detailed");
+        QTest::newRow("compact") << QString("compact");
+        QTest::newRow("columns") << QString("miller");
+        QTest::newRow("existing-split") << QString("existing-split");
         QTest::newRow("quick") << QString("quick");
     }
 
@@ -449,7 +452,7 @@ private slots:
         App app;
         const QString directory = app.home.filePath("notes");
         QVERIFY(QDir().mkpath(directory));
-        const QString original = app.home.filePath("original.txt");
+        const QString original = directory + "/original.txt";
         const auto writeFile = [](const QString &path, const QByteArray &contents) {
             QFile file(path);
             return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
@@ -459,38 +462,69 @@ private slots:
         app.window->resize(1250, 800);
         auto *tab = app.tabModel->activeTab();
         QVERIFY(tab);
-        QQuickItem *button = nullptr;
-        QString target = directory;
-        if (surface == "split") {
+        const bool existingSplit = surface == "existing-split";
+        const bool columns = surface == "miller";
+        const bool quick = surface == "quick";
+        const bool opensSplit = !existingSplit && !columns && !quick;
+        tab->navigateTo(directory);
+        if (existingSplit) {
             tab->navigateTo(app.home.path());
             QVERIFY(QMetaObject::invokeMethod(app.window, "toggleSplitView"));
             tab->navigateSecondaryTo(directory);
             QTRY_COMPARE(app.window->property("splitTransitionProgress").toReal(), 1.0);
-            auto *header = app.item("secondaryPaneHeader");
-            QVERIFY(header);
-            button = App::findItem(header, "splitScratchpadButton");
-        } else if (surface == "columns") {
-            tab->navigateTo(directory);
-            tab->setViewMode("miller");
-            QTRY_VERIFY(app.item("millerScratchpadButton"));
-            button = app.item("millerScratchpadButton");
-        } else {
-            tab->navigateTo(app.home.path());
-            target = app.home.path();
+            QVERIFY(QMetaObject::invokeMethod(app.window, "setActivePane", Q_ARG(QVariant, QString("secondary"))));
+        } else if (quick) {
             QVERIFY(QMetaObject::invokeMethod(app.window, "showQuickPreview", Q_ARG(QVariant, original)));
-            QTRY_VERIFY(app.item("quickScratchpadButton"));
-            button = app.item("quickScratchpadButton");
+        } else {
+            tab->setViewMode(surface);
         }
+        auto primarySelection = [&] {
+            QVariant selection;
+            QMetaObject::invokeMethod(app.window, "getSelectedPaths", Q_RETURN_ARG(QVariant, selection),
+                                      Q_ARG(QVariant, QString("primary")));
+            return selection.toStringList();
+        };
+        if (opensSplit) {
+            auto *model = app.engine.rootContext()->contextProperty("fsModel").value<FileSystemModel *>();
+            QVERIFY(model);
+            QTRY_COMPARE(model->rowCount(), 1);
+            QVERIFY(QMetaObject::invokeMethod(app.window, "focusPathInPane", Q_ARG(QVariant, QString("primary")),
+                                              Q_ARG(QVariant, original), Q_ARG(QVariant, true)));
+            QTRY_COMPARE(primarySelection(), QStringList{original});
+        }
+        const QString buttonName = quick ? "quickScratchpadButton" : "scratchpadButton";
+        QTRY_VERIFY(app.item(buttonName));
+        auto *button = app.item(buttonName);
         QVERIFY(button && button->isVisible());
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
         QTRY_VERIFY(app.item("scratchpadEditor"));
+        QCOMPARE(tab->splitViewEnabled(), opensSplit || existingSplit);
+        QCOMPARE(tab->currentPath(), existingSplit ? app.home.path() : directory);
+        QQuickItem *host = nullptr;
+        if (opensSplit) {
+            QVariant secondary;
+            QVERIFY(QMetaObject::invokeMethod(app.window, "fileViewForPane", Q_RETURN_ARG(QVariant, secondary),
+                                              Q_ARG(QVariant, QString("secondary"))));
+            host = secondary.value<QQuickItem *>();
+            QTRY_COMPARE(app.window->property("splitTransitionProgress").toReal(), 1.0);
+            QCOMPARE(primarySelection(), QStringList{original});
+        } else if (existingSplit) {
+            host = app.item("primaryFileView");
+            QCOMPARE(tab->secondaryCurrentPath(), directory);
+        } else if (columns) {
+            host = app.item("millerPreviewColumn");
+        } else {
+            host = app.item("quickPreview")->property("scratchpadHost").value<QQuickItem *>();
+        }
+        QVERIFY(host);
+        QCOMPARE(app.window->property("scratchpadHost").value<QQuickItem *>(), host);
         auto *editor = app.item("scratchpadEditor");
         auto *note = App::findItem(editor, "scratchpadText");
         auto *name = App::findItem(editor, "scratchpadFileName");
         auto *save = App::findItem(editor, "scratchpadSave");
         QVERIFY(note && name && save);
         QTRY_VERIFY(note->hasActiveFocus());
-        QCOMPARE(editor->property("directory").toString(), target);
+        QCOMPARE(editor->property("directory").toString(), directory);
         QVERIFY(name->property("text").toString().endsWith(".txt"));
         QVERIFY(!save->isEnabled());
 
@@ -505,7 +539,7 @@ private slots:
         QVERIFY(QFile::exists(original));
         QVERIFY(save->isEnabled());
 
-        if (surface == "split") {
+        if (opensSplit) {
             QTest::keyClick(app.window, Qt::Key_F6);
             QTRY_COMPARE(app.window->property("activePane").toString(), QString("primary"));
             QTRY_VERIFY(!note->hasActiveFocus());
@@ -515,20 +549,27 @@ private slots:
         }
         QTest::keyClick(app.window, Qt::Key_Escape);
         QTRY_VERIFY(!editor->isVisible());
-        if (surface == "split") {
-            auto *header = app.item("primaryPaneHeader");
-            QVERIFY(header);
-            button = App::findItem(header, "splitScratchpadButton");
-        } else if (surface == "quick") {
+        QCOMPARE(tab->splitViewEnabled(), existingSplit);
+        if (opensSplit) {
+            QCOMPARE(app.window->property("activePane").toString(), QString("primary"));
+            QCOMPARE(tab->currentPath(), directory);
+            QCOMPARE(primarySelection(), QStringList{original});
+        } else if (existingSplit) {
+            QCOMPARE(tab->currentPath(), app.home.path());
+            QCOMPARE(tab->secondaryCurrentPath(), directory);
+            QVERIFY(QMetaObject::invokeMethod(app.window, "setActivePane", Q_ARG(QVariant, QString("secondary"))));
+        } else if (quick) {
             QVERIFY(app.item("quickPreview")->property("active").toBool());
         }
         QVERIFY(button && button->isVisible());
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
         QTRY_VERIFY(note->hasActiveFocus());
         QCOMPARE(note->property("text").toString(), QString("a b\n"));
-        QCOMPARE(editor->property("directory").toString(), target);
+        QCOMPARE(editor->property("directory").toString(), directory);
+        if (opensSplit)
+            QTRY_COMPARE(app.window->property("splitTransitionProgress").toReal(), 1.0);
 
-        const QString occupied = target + "/taken.txt";
+        const QString occupied = directory + "/taken.txt";
         QVERIFY(writeFile(occupied, "existing"));
         QVERIFY(name->setProperty("text", "taken.txt"));
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(save));
@@ -543,7 +584,8 @@ private slots:
         note->forceActiveFocus();
         QTest::keyClick(app.window, Qt::Key_S, Qt::ControlModifier);
         QTRY_VERIFY(!editor->isVisible());
-        QFile saved(target + "/my note.txt");
+        QCOMPARE(tab->splitViewEnabled(), existingSplit);
+        QFile saved(directory + "/my note.txt");
         QVERIFY(saved.open(QIODevice::ReadOnly));
         QCOMPARE(saved.readAll(), QByteArray("a b\n"));
         QVERIFY(!editor->property("hasDraft").toBool());

@@ -14,6 +14,8 @@ Rectangle {
     property bool canGoForward: false
     property bool splitViewEnabled: false
     property bool isSplitHorizontal: false
+    property bool scratchpadAvailable: false
+    property bool scratchpadOpen: false
     property bool isRecentsView: false
     property bool isTrashView: false
     property bool isRemoteView: false
@@ -73,6 +75,7 @@ Rectangle {
     signal upRequested()
     signal navigateRequested(string targetPath)
     signal splitRequested(string orientation)
+    signal scratchpadRequested()
     signal viewModeRequested(string mode)
     signal typeFilterChanged(string filter)
     signal dateFilterChanged(string filter)
@@ -400,6 +403,35 @@ Rectangle {
                                 }
                             }
                         }
+                    }
+                }
+
+                HoverRect {
+                    objectName: "scratchpadButton"
+                    width: Theme.controlSize
+                    height: Theme.controlSize
+                    visible: !root.filePickerMode
+                    enabled: root.scratchpadAvailable
+                    opacity: enabled ? 1.0 : 0.45
+                    activeFocusOnTab: enabled
+                    border.width: activeFocus ? 1 : 0
+                    border.color: Theme.accent
+                    Accessible.role: Accessible.Button
+                    Accessible.checkable: true
+                    Accessible.checked: root.scratchpadOpen
+                    tooltip: root.scratchpadOpen ? qsTr("Close scratchpad") : qsTr("Scratchpad")
+                    onClicked: root.scratchpadRequested()
+                    Keys.onShortcutOverride: event => {
+                        if (event.key === Qt.Key_Space)
+                            event.accepted = true
+                    }
+                    Keys.onReturnPressed: root.scratchpadRequested()
+                    Keys.onSpacePressed: root.scratchpadRequested()
+
+                    IconFileText {
+                        anchors.centerIn: parent
+                        size: 18
+                        color: root.scratchpadOpen ? Theme.accent : Theme.text
                     }
                 }
 

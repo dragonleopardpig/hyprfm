@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import HyprFM
-import Quill as Q
 
 FocusScope {
     id: root
@@ -698,13 +697,25 @@ FocusScope {
                     }
                 }
 
-                Q.Button {
+                HoverRect {
                     objectName: "quickScratchpadButton"
                     visible: root.scratchpadAvailable
-                    text: qsTr("Scratchpad")
-                    variant: "ghost"
-                    size: "small"
+                    width: 34
+                    height: 34
+                    activeFocusOnTab: visible
+                    border.width: activeFocus ? 1 : 0
+                    border.color: Theme.accent
+                    Accessible.role: Accessible.Button
+                    tooltip: qsTr("Scratchpad")
                     onClicked: root.scratchpadRequested()
+                    Keys.onReturnPressed: root.scratchpadRequested()
+                    Keys.onSpacePressed: root.scratchpadRequested()
+
+                    IconFileText {
+                        anchors.centerIn: parent
+                        size: 18
+                        color: Theme.text
+                    }
                 }
 
                 Rectangle {

@@ -53,6 +53,7 @@ ApplicationWindow {
     }
     property Item scratchpadHost: null
     property string scratchpadPane: ""
+    property QtObject scratchpadSplitTab: null
     readonly property bool editingScratchpad: !!scratchpadHost && !!scratchpad && scratchpad.activeFocus
     readonly property bool editingPaneText: editingFolderFilter || editingScratchpad
     // Archive being unlocked right now; {path, dest}. dest is empty when the
@@ -103,7 +104,7 @@ ApplicationWindow {
         }
         function onSecondaryCurrentPathChanged() {
             if (tabModel.activeTab) {
-                if (root.scratchpadPane === "secondary") root.closeScratchpad()
+                if (root.scratchpadPane === "secondary") root.closeScratchpad(true)
                 splitFsModel.setRootPath(tabModel.activeTab.secondaryCurrentPath)
                 root.setPaneRecents("secondary", false)
                 root.clearPaneSearch("secondary")
@@ -114,6 +115,7 @@ ApplicationWindow {
             root.applyActiveTabSort()
         }
         function onViewModeChanged() {
+            root.closeScratchpad()
             if (tabModel.activeTab)
                 root.syncMillerParentModel(tabModel.activeTab.currentPath)
             root.scheduleActivePaneFocus()
@@ -129,6 +131,8 @@ ApplicationWindow {
                 return
             }
 
+            if (root.scratchpadSplitTab === tabModel.activeTab)
+                root.closeScratchpad(true)
             if (root.activePane === "secondary")
                 root.activePane = "primary"
             root.updateSelectionStatus()
@@ -499,14 +503,11 @@ ApplicationWindow {
         property string title: ""
         property bool activePaneHeader: false
         property int viewZoomPercent: 0
-        property bool scratchpadAvailable: false
         // A press on the header bar makes its pane the active one.
         signal activated()
-        signal scratchpadRequested()
 
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.max(34, paneTitle.implicitHeight + 8,
-                                         scratchpadButton.visible ? scratchpadButton.implicitHeight + 6 : 0)
+        Layout.preferredHeight: Math.max(34, paneTitle.implicitHeight + 8)
 
         MouseArea {
             anchors.fill: parent
@@ -547,27 +548,13 @@ ApplicationWindow {
             id: paneZoomLabel
             objectName: "viewZoomLabel"
             visible: splitPaneHeader.viewZoomPercent > 0
-            anchors.right: scratchpadButton.left
-            anchors.rightMargin: scratchpadButton.visible ? 4 : 0
+            anchors.right: parent.right
+            anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             text: splitPaneHeader.viewZoomPercent > 0 ? qsTr("Zoom %1%").arg(splitPaneHeader.viewZoomPercent) : ""
             Accessible.name: qsTr("File view zoom %1%").arg(splitPaneHeader.viewZoomPercent)
             color: Theme.subtext
             font.pointSize: Theme.fontSmall
-        }
-
-        Q.Button {
-            id: scratchpadButton
-            objectName: "splitScratchpadButton"
-            visible: splitPaneHeader.scratchpadAvailable
-            width: visible ? implicitWidth : 0
-            anchors.right: parent.right
-            anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("Scratchpad")
-            variant: "ghost"
-            size: "small"
-            onClicked: splitPaneHeader.scratchpadRequested()
         }
     }
 
@@ -611,8 +598,7 @@ ApplicationWindow {
         return !folder || isComputerPath(folder) || paneIsRecents(pane) || fileOps.isTrashPath(folder) ? "" : folder
     }
 
-    function openScratchpad(pane, host) {
-        const folder = root.scratchpadDirectory(pane)
+    function openScratchpad(pane, host, folder) {
         if (!host || !folder)
             return
         root.activatePaneKeepingFocus(pane)
@@ -622,10 +608,48 @@ ApplicationWindow {
         root.scratchpad.openIn(folder)
     }
 
-    function closeScratchpad() {
+    function toggleScratchpad() {
+        if (root.scratchpadHost) {
+            root.closeScratchpad()
+            return
+        }
+
+        const tab = tabModel.activeTab
+        const pane = root.activePane
+        const folder = root.scratchpadDirectory(pane)
+        if (!tab || !folder)
+            return
+
+        if (tab.viewMode === "miller") {
+            const preview = root.fileViewForPane(pane)?.millerViewItem
+            root.openScratchpad(pane, preview?.scratchpadHost, folder)
+            return
+        }
+
+        if (!tab.splitViewEnabled) {
+            root.toggleSplitView()
+            root.scratchpadSplitTab = tab
+        }
+
+        const otherPane = pane === "primary" ? "secondary" : "primary"
+        root.openScratchpad(otherPane, root.fileViewForPane(otherPane), folder)
+    }
+
+    function closeScratchpad(keepSplit = false) {
         const host = root.scratchpadHost
+        const splitTab = root.scratchpadSplitTab
         root.scratchpadHost = null
         root.scratchpadPane = ""
+        root.scratchpadSplitTab = null
+        if (!keepSplit && splitTab && splitTab.splitViewEnabled) {
+            if (splitTab === tabModel.activeTab) {
+                // Closing a scratchpad-only split keeps the original file pane.
+                root.activatePaneKeepingFocus("primary")
+                root.toggleSplitView()
+            } else {
+                splitTab.splitViewEnabled = false
+            }
+        }
         if (!host)
             return
         if (root.quickPreview && root.quickPreview.active && host === root.quickPreview.scratchpadHost)
@@ -1227,8 +1251,10 @@ ApplicationWindow {
         }
 
         if (!enable) {
+            if (root.scratchpadSplitTab === tabModel.activeTab)
+                root.activatePaneKeepingFocus("primary")
             if (root.scratchpadHost && root.scratchpadHost === root.fileViewForPane(root.scratchpadPane))
-                root.closeScratchpad()
+                root.closeScratchpad(true)
             const secTerm = root.paneTerminal("secondary")
             if (secTerm && secTerm.open)
                 secTerm.open = false
@@ -1288,6 +1314,7 @@ ApplicationWindow {
             return
 
         var tab = tabModel.activeTab
+        root.closeScratchpad(true)
         root.clearPaneSearch("primary")
         root.clearPaneSearch("secondary")
         root.setPaneRecents("primary", false)
@@ -4625,6 +4652,7 @@ ApplicationWindow {
         if (!targetPath)
             return
 
+        root.closeScratchpad(true)
         root.clearPaneSearch("secondary")
         root.setPaneRecents("secondary", false)
         tabModel.activeTab.resetSecondaryTo(targetPath)
@@ -4788,6 +4816,8 @@ ApplicationWindow {
                 canGoForward: activePaneCanGoForward()
                 splitViewEnabled: root.splitViewEnabled()
                 isSplitHorizontal: root.isSplitHorizontal
+                scratchpadAvailable: !!root.scratchpadHost || root.scratchpadDirectory(root.activePane) !== ""
+                scratchpadOpen: !!root.scratchpadHost
                 isRecentsView: root.isRecentsView
                 isTrashView: root.isTrashView
                 isRemoteView: root.isRemoteView
@@ -4825,6 +4855,7 @@ ApplicationWindow {
                 }
                 onEmptyTrashRequested: root.openDialog(emptyTrashConfirmDialogLoader)
                 onSplitRequested: (orientation) => root.toggleSplitInOrientation(orientation)
+                onScratchpadRequested: root.toggleScratchpad()
                 onHomeClicked: root.goHome()
                 onSearchClicked: root.openSearch()
                 onSearchClosed: root.closeSearch()
@@ -4957,8 +4988,6 @@ ApplicationWindow {
                                 title: root.paneDisplayName("primary")
                                 activePaneHeader: root.activePane === "primary"
                                 viewZoomPercent: primaryFileViewContainer.viewZoomPercent
-                                scratchpadAvailable: primaryFileViewContainer.scratchpadAvailable
-                                onScratchpadRequested: root.openScratchpad("primary", primaryFileViewContainer)
                             }
 
                             FileViewContainer {
@@ -4978,9 +5007,7 @@ ApplicationWindow {
                                 viewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
                                 currentPath: root.panePath("primary")
                                 showComputer: root.paneIsComputer("primary")
-                                scratchpadAvailable: root.scratchpadDirectory("primary") !== ""
                                 scratchpadOverlay: root.scratchpadHost
-                                onScratchpadRequested: host => root.openScratchpad("primary", host)
 
                                 onInteractionStarted: root.setActivePane("primary")
                                 onFileActivated: (filePath, isDirectory) => root.handlePaneFileActivated("primary", filePath, isDirectory)
@@ -5081,8 +5108,6 @@ ApplicationWindow {
                                     title: root.paneDisplayName("secondary")
                                     activePaneHeader: root.activePane === "secondary"
                                     viewZoomPercent: secondaryFileViewContainer.viewZoomPercent
-                                    scratchpadAvailable: secondaryFileViewContainer.scratchpadAvailable
-                                    onScratchpadRequested: root.openScratchpad("secondary", secondaryFileViewContainer)
                                 }
 
                                 FileViewContainer {
@@ -5102,9 +5127,7 @@ ApplicationWindow {
                                     viewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
                                     currentPath: root.panePath("secondary")
                                     showComputer: root.paneIsComputer("secondary")
-                                    scratchpadAvailable: root.scratchpadDirectory("secondary") !== ""
                                     scratchpadOverlay: root.scratchpadHost
-                                    onScratchpadRequested: host => root.openScratchpad("secondary", host)
 
                                     onInteractionStarted: root.setActivePane("secondary")
                                     onFileActivated: (filePath, isDirectory) => root.handlePaneFileActivated("secondary", filePath, isDirectory)
@@ -5212,7 +5235,12 @@ ApplicationWindow {
                 objectName: "quickPreview"
                 scratchpadAvailable: root.scratchpadDirectory(root.activePane) !== ""
                 scratchpadOpen: root.scratchpadHost === quickPreviewItem.scratchpadHost
-                onScratchpadRequested: root.openScratchpad(root.activePane, quickPreviewItem.scratchpadHost)
+                onScratchpadRequested: {
+                    const pane = root.activePane
+                    const folder = root.scratchpadDirectory(pane)
+                    root.closeScratchpad()
+                    root.openScratchpad(pane, quickPreviewItem.scratchpadHost, folder)
+                }
                 onActiveChanged: {
                     if (!quickPreviewItem.active && root.scratchpadHost === quickPreviewItem.scratchpadHost)
                         root.closeScratchpad()

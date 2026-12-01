@@ -10,7 +10,6 @@ FocusScope {
 
     property var fileModel: null
     property bool editingFolderFilter: false
-    property bool scratchpadAvailable: false
     property bool scratchpadOpen: false
     readonly property alias scratchpadHost: previewColumn
     // Only the search proxy has a searchQuery; other models read undefined.
@@ -27,7 +26,6 @@ FocusScope {
 
     signal fileActivated(string filePath, bool isDirectory)
     signal filterKeyPressed(var event)
-    signal scratchpadRequested()
     signal contextMenuRequested(string filePath, bool isDirectory, point position)
     signal selectionChanged()
     signal interactionStarted()
@@ -1475,25 +1473,6 @@ FocusScope {
             Column {
                 anchors.fill: parent
 
-                Item {
-                    id: scratchpadBar
-                    width: parent.width
-                    visible: root.scratchpadAvailable
-                    height: visible ? scratchpadButton.implicitHeight + 4 : 0
-
-                    Q.Button {
-                        id: scratchpadButton
-                        objectName: "millerScratchpadButton"
-                        anchors.right: parent.right
-                        anchors.rightMargin: 4
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Scratchpad")
-                        variant: "ghost"
-                        size: "small"
-                        onClicked: root.scratchpadRequested()
-                    }
-                }
-
                 PreviewZoomControls {
                     id: zoomControls
                     objectName: "millerPreviewZoom"
@@ -1517,7 +1496,7 @@ FocusScope {
                 Item {
                     id: previewArea
                     width: parent.width
-                    height: Math.max(0, parent.height - infoBar.height - zoomControls.height - scratchpadBar.height)
+                    height: Math.max(0, parent.height - infoBar.height - zoomControls.height)
 
                     // Directory listing
                     ListView {

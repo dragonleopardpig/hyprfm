@@ -345,10 +345,11 @@ and interactive HTML and Markdown footnotes have limited support.
 Mouse and touchpad wheel input, independent preview zoom, Compact's sideways
 scrolling, extra-pane transfers, and terminal-aware key routing work across
 views. File-view zoom is shown in the status bar or in each split pane's header.
-Use **Scratchpad** in a split pane header, the Columns preview or Quick Preview
-to jot down a note. Edit the suggested filename and press **Save** or `Ctrl+S`
-to create a text file in the displayed folder. Closing the editor keeps your
-draft in the window until you save it.
+Click the **Scratchpad** icon beside the split controls to open a note in the
+Columns preview or beside the file list in Grid, Detailed, and Compact views.
+Quick Preview also has a Scratchpad icon. Edit the suggested filename and press
+**Save** or `Ctrl+S` to create a text file in the folder you opened the note from.
+Closing the editor keeps your draft and closes any split opened for the scratchpad.
 Pane shortcuts leave editors and dialogs alone. Closing the active extra
 pane keeps its folder and file selection. Each split pane has its own terminal
 under it: `F4` or Open in Terminal starts it in that pane's folder, reopening it
