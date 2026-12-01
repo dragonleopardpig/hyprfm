@@ -698,6 +698,43 @@ bool createEmptyFileSync(const QString &path, QString *error = nullptr)
     return true;
 }
 
+QString saveNewTextFile(const QString &path, const QByteArray &contents)
+{
+    // Publish the finished note with a sibling rename. An existing file is
+    // never opened for writing, and a failed write leaves no partial note.
+    const QString temporaryPath = joinLocation(parentLocation(path),
+        QStringLiteral(".hyprfm-scratchpad-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    GFile *temporary = gFileForLocation(temporaryPath);
+    GError *error = nullptr;
+    GFileOutputStream *stream = g_file_create(temporary, G_FILE_CREATE_PRIVATE, nullptr, &error);
+    if (stream) {
+        GOutputStream *output = G_OUTPUT_STREAM(stream);
+        const bool written = g_output_stream_write_all(output, contents.constData(), contents.size(),
+                                                        nullptr, nullptr, &error);
+        const bool closed = g_output_stream_close(output, nullptr, written ? &error : nullptr);
+        g_object_unref(stream);
+
+        bool saved = false;
+        if (written && closed) {
+            GFile *target = gFileForLocation(path);
+            saved = g_file_move(temporary, target, G_FILE_COPY_NO_FALLBACK_FOR_MOVE,
+                                nullptr, nullptr, nullptr, &error);
+            g_object_unref(target);
+        }
+        if (saved) {
+            g_object_unref(temporary);
+            return {};
+        }
+        g_file_delete(temporary, nullptr, nullptr);
+    }
+    g_object_unref(temporary);
+    const QString message = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_EXISTS)
+        ? QObject::tr("“%1” already exists. Choose another name.").arg(locationFileName(path))
+        : error ? QString::fromUtf8(error->message) : QObject::tr("Could not save the scratchpad");
+    g_clear_error(&error);
+    return message;
+}
+
 bool pathExistsSync(const QString &path)
 {
     const QString normalized = normalizeLocation(path);
@@ -1825,6 +1862,21 @@ void FileOperations::createFile(const QString &parentPath, const QString &name)
         return;
     }
     emit operationFinished(false, error);
+}
+
+int FileOperations::saveScratchpad(const QString &parentPath, const QString &name, const QString &text)
+{
+    const QString directory = normalizeLocation(parentPath);
+    QString error = entryNameError(name);
+    if (error.isEmpty() && (directory.isEmpty() || isTrashUriPath(directory)
+                            || (!QDir::isAbsolutePath(directory) && !isRemoteUriPath(directory)))) {
+        error = tr("Choose a folder in which to save the scratchpad");
+    }
+    const QString path = error.isEmpty() ? joinLocation(directory, name) : QString();
+    return startSimpleOperation(tr("Saving scratchpad"), path.isEmpty() ? QStringList{} : QStringList{path},
+        [path, error, text](ProgressReporter) {
+            return error.isEmpty() ? saveNewTextFile(path, text.toUtf8()) : error;
+        });
 }
 
 void FileOperations::openFile(const QString &path)

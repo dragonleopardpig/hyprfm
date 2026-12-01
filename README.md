@@ -345,6 +345,10 @@ and interactive HTML and Markdown footnotes have limited support.
 Mouse and touchpad wheel input, independent preview zoom, Compact's sideways
 scrolling, extra-pane transfers, and terminal-aware key routing work across
 views. File-view zoom is shown in the status bar or in each split pane's header.
+Use **Scratchpad** in a split pane header, the Columns preview or Quick Preview
+to jot down a note. Edit the suggested filename and press **Save** or `Ctrl+S`
+to create a text file in the displayed folder. Closing the editor keeps your
+draft in the window until you save it.
 Pane shortcuts leave editors and dialogs alone. Closing the active extra
 pane keeps its folder and file selection. Each split pane has its own terminal
 under it: `F4` or Open in Terminal starts it in that pane's folder, reopening it

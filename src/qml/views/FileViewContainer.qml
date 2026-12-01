@@ -16,6 +16,8 @@ Item {
     readonly property var displayedModel: folderFilterActive ? folderFilterModel : fileModel
     property string currentPath: ""
     property bool showComputer: false
+    property bool scratchpadAvailable: false
+    property Item scratchpadOverlay: null
     // Why the folder could not be listed; shown instead of an empty view (#74).
     property string loadError: ""
     // How much wider this view will be once a running pane animation ends
@@ -33,6 +35,7 @@ Item {
     signal interactionStarted()
     signal transferRequested(var paths, string destinationPath, bool moveOperation)
     signal sortRequested(string column, bool ascending)
+    signal scratchpadRequested(Item host)
 
     // Each view is built the first time it is shown and kept after that, so
     // switching back is instant without building unseen views at startup.
@@ -379,6 +382,9 @@ Item {
         sourceComponent: Component {
             FileMillerView {
                 editingFolderFilter: root.editingFolderFilter
+                scratchpadAvailable: root.scratchpadAvailable
+                scratchpadOpen: root.scratchpadOverlay === scratchpadHost
+                onScratchpadRequested: root.scratchpadRequested(scratchpadHost)
                 property bool zoomReady: false
                 visible: !root.showComputer && root.viewMode === "miller"
                 fileModel: visible ? root.displayedModel : null

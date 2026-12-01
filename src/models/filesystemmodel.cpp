@@ -2363,13 +2363,10 @@ static QString runHostTool(const QString &program, const QStringList &arguments,
                            int timeoutMs)
 {
     QProcess proc;
-    if (runningInFlatpak()) {
-        QStringList args;
-        args << QStringLiteral("--host") << program << arguments;
-        proc.start(QStringLiteral("flatpak-spawn"), args);
-    } else {
-        proc.start(program, arguments);
-    }
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    proc.setProcessEnvironment(environment);
+    startHostToolProcess(&proc, program, arguments);
     proc.waitForFinished(timeoutMs);
     return QString::fromUtf8(proc.readAllStandardOutput());
 }
@@ -2466,15 +2463,32 @@ QVariantList FileSystemModel::availableApps(const QString &mimeType) const
 
 QString FileSystemModel::defaultApp(const QString &mimeType) const
 {
-    return runHostTool(QStringLiteral("xdg-mime"),
-                       {QStringLiteral("query"), QStringLiteral("default"), mimeType},
-                       2000).trimmed();
+    const QString firstLine = runHostTool(QStringLiteral("gio"),
+        {QStringLiteral("mime"), mimeType}, 2000).section(QLatin1Char('\n'), 0, 0);
+    if (!firstLine.startsWith(QLatin1String("Default application")))
+        return {};
+    return firstLine.section(QLatin1Char(':'), -1).trimmed();
 }
 
-void FileSystemModel::setDefaultApp(const QString &mimeType, const QString &desktopFile)
+QString FileSystemModel::setDefaultApp(const QString &mimeType, const QString &desktopFile)
 {
-    runHostTool(QStringLiteral("xdg-mime"),
-                {QStringLiteral("default"), desktopFile, mimeType}, 2000);
+    if (mimeType.isEmpty() || desktopFile.isEmpty())
+        return tr("Choose an application and file type");
+
+    // GIO records the association as well as the preference, so an app chosen
+    // through the full chooser can become the default for an unlisted type.
+    QProcess process;
+    startHostToolProcess(&process, QStringLiteral("gio"),
+                         {QStringLiteral("mime"), mimeType, desktopFile});
+    if (!process.waitForFinished(3000))
+        return tr("Could not set the default application: %1").arg(process.errorString());
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        const QString error = QString::fromUtf8(process.readAllStandardError()).trimmed();
+        return error.isEmpty() ? tr("Could not set the default application") : error;
+    }
+    if (defaultApp(mimeType) != desktopFile)
+        return tr("The desktop still reports a different default application for %1").arg(mimeType);
+    return {};
 }
 
 QVariantList FileSystemModel::allInstalledApps() const

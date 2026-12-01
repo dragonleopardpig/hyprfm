@@ -812,6 +812,43 @@ private slots:
         QCOMPARE(f.readAll(), QByteArray("precious"));
     }
 
+    void testSaveScratchpadIsExclusive()
+    {
+        TestDir dir;
+        const QString name = QStringLiteral("Optics notes.txt");
+        const QString contents = QStringLiteral("First line\nλ = 1.55 µm\n");
+        FileOperations ops;
+        QSignalSpy finished(&ops, &FileOperations::operationFinished);
+
+        // Two saves to the same name can finish in either order. Only one
+        // may publish its contents, and neither leaves a staging file behind.
+        const int first = ops.saveScratchpad(dir.path(), name, contents);
+        const int second = ops.saveScratchpad(QUrl::fromLocalFile(dir.path()).toString(), name, "second draft");
+        QTRY_COMPARE(finished.count(), 2);
+        int winner = -1;
+        for (const auto &result : finished) {
+            QVERIFY(result.at(2).toInt() == first || result.at(2).toInt() == second);
+            if (result.at(0).toBool()) {
+                QCOMPARE(winner, -1);
+                winner = result.at(2).toInt();
+            } else {
+                QVERIFY(result.at(1).toString().contains("already exists"));
+            }
+        }
+        QVERIFY(winner >= 0);
+        QFile note(dir.path() + "/" + name);
+        QVERIFY(note.open(QIODevice::ReadOnly));
+        QCOMPARE(note.readAll(), winner == first ? contents.toUtf8() : QByteArray("second draft"));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden), QStringList{name});
+
+        dir.createDir("inner");
+        const int invalid = ops.saveScratchpad(dir.path() + "/inner", "../escaped.txt", contents);
+        QTRY_COMPARE(finished.count(), 3);
+        QCOMPARE(finished.last().at(2).toInt(), invalid);
+        QVERIFY(!finished.last().at(0).toBool());
+        QVERIFY(!dir.exists("escaped.txt"));
+    }
+
     // Two operations in flight report their own ids, so a caller waiting on
     // one cannot be satisfied by the other finishing first.
     void testOperationFinishedCarriesTheOperationId()

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import HyprFM
+import Quill as Q
 
 FocusScope {
     id: root
@@ -13,6 +14,10 @@ FocusScope {
     property var directoryFiles: []
     property bool active: false
     property var fileModel: fsModel
+    property bool scratchpadAvailable: false
+    property bool scratchpadOpen: false
+    readonly property alias scratchpadHost: card
+    signal scratchpadRequested()
 
     property var fileProps: ({})
     Connections {
@@ -386,6 +391,7 @@ FocusScope {
         wheel.accepted = true
     }
 
+    Keys.enabled: !root.scratchpadOpen
     Keys.onEscapePressed: (event) => {
         event.accepted = true
         closePreview()
@@ -690,6 +696,15 @@ FocusScope {
                             onClicked: root.cycleFile(1)
                         }
                     }
+                }
+
+                Q.Button {
+                    objectName: "quickScratchpadButton"
+                    visible: root.scratchpadAvailable
+                    text: qsTr("Scratchpad")
+                    variant: "ghost"
+                    size: "small"
+                    onClicked: root.scratchpadRequested()
                 }
 
                 Rectangle {

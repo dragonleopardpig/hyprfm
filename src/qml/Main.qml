@@ -51,6 +51,10 @@ ApplicationWindow {
         const view = activeFileView()
         return !!view && view.editingFolderFilter
     }
+    property Item scratchpadHost: null
+    property string scratchpadPane: ""
+    readonly property bool editingScratchpad: !!scratchpadHost && !!scratchpad && scratchpad.activeFocus
+    readonly property bool editingPaneText: editingFolderFilter || editingScratchpad
     // Archive being unlocked right now; {path, dest}. dest is empty when the
     // password only feeds the preview (QuickPreview refresh).
     property var passwordDialogContext: null
@@ -63,6 +67,7 @@ ApplicationWindow {
         target: tabModel
         function onActiveIndexChanged() {
             if (tabModel.activeTab) {
+                root.closeScratchpad()
                 root.activePane = "primary"
                 root.primaryPaneIsRecents = false
                 root.secondaryPaneIsRecents = false
@@ -87,6 +92,7 @@ ApplicationWindow {
         ignoreUnknownSignals: true
         function onCurrentPathChanged() {
             if (tabModel.activeTab) {
+                if (root.scratchpadPane === "primary") root.closeScratchpad()
                 fsModel.setRootPath(tabModel.activeTab.currentPath)
                 root.syncMillerParentModel(tabModel.activeTab.currentPath)
                 root.setPaneRecents("primary", false)
@@ -97,6 +103,7 @@ ApplicationWindow {
         }
         function onSecondaryCurrentPathChanged() {
             if (tabModel.activeTab) {
+                if (root.scratchpadPane === "secondary") root.closeScratchpad()
                 splitFsModel.setRootPath(tabModel.activeTab.secondaryCurrentPath)
                 root.setPaneRecents("secondary", false)
                 root.clearPaneSearch("secondary")
@@ -492,11 +499,14 @@ ApplicationWindow {
         property string title: ""
         property bool activePaneHeader: false
         property int viewZoomPercent: 0
+        property bool scratchpadAvailable: false
         // A press on the header bar makes its pane the active one.
         signal activated()
+        signal scratchpadRequested()
 
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.max(34, paneTitle.implicitHeight + 8)
+        Layout.preferredHeight: Math.max(34, paneTitle.implicitHeight + 8,
+                                         scratchpadButton.visible ? scratchpadButton.implicitHeight + 6 : 0)
 
         MouseArea {
             anchors.fill: parent
@@ -537,13 +547,27 @@ ApplicationWindow {
             id: paneZoomLabel
             objectName: "viewZoomLabel"
             visible: splitPaneHeader.viewZoomPercent > 0
-            anchors.right: parent.right
-            anchors.rightMargin: 12
+            anchors.right: scratchpadButton.left
+            anchors.rightMargin: scratchpadButton.visible ? 4 : 0
             anchors.verticalCenter: parent.verticalCenter
             text: splitPaneHeader.viewZoomPercent > 0 ? qsTr("Zoom %1%").arg(splitPaneHeader.viewZoomPercent) : ""
             Accessible.name: qsTr("File view zoom %1%").arg(splitPaneHeader.viewZoomPercent)
             color: Theme.subtext
             font.pointSize: Theme.fontSmall
+        }
+
+        Q.Button {
+            id: scratchpadButton
+            objectName: "splitScratchpadButton"
+            visible: splitPaneHeader.scratchpadAvailable
+            width: visible ? implicitWidth : 0
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("Scratchpad")
+            variant: "ghost"
+            size: "small"
+            onClicked: splitPaneHeader.scratchpadRequested()
         }
     }
 
@@ -580,6 +604,42 @@ ApplicationWindow {
         preview.directoryFiles = getDirectoryFiles()
         preview.active = true
         preview.forceActiveFocus()
+    }
+
+    function scratchpadDirectory(pane) {
+        const folder = panePath(pane)
+        return !folder || isComputerPath(folder) || paneIsRecents(pane) || fileOps.isTrashPath(folder) ? "" : folder
+    }
+
+    function openScratchpad(pane, host) {
+        const folder = root.scratchpadDirectory(pane)
+        if (!host || !folder)
+            return
+        root.activatePaneKeepingFocus(pane)
+        root.scratchpadPane = pane
+        root.scratchpadHost = host
+        scratchpadLoader.active = true
+        root.scratchpad.openIn(folder)
+    }
+
+    function closeScratchpad() {
+        const host = root.scratchpadHost
+        root.scratchpadHost = null
+        root.scratchpadPane = ""
+        if (!host)
+            return
+        if (root.quickPreview && root.quickPreview.active && host === root.quickPreview.scratchpadHost)
+            root.quickPreview.forceActiveFocus()
+        else
+            root.scheduleActivePaneFocus()
+    }
+
+    Connections {
+        target: root.scratchpadHost
+        function onVisibleChanged() {
+            if (root.scratchpadHost && !root.scratchpadHost.visible)
+                root.closeScratchpad()
+        }
     }
 
     // The dialogs below (properties, rename, new folder/file, app chooser,
@@ -774,6 +834,7 @@ ApplicationWindow {
         return root.active
             && !root.searchMode
             && !root.editingFolderFilter
+            && !(root.editingScratchpad && root.scratchpadPane === root.activePane)
             && !toolbar.pathEditing
             && !(root.bulkRenameDialog && root.bulkRenameDialog.visible)
             && !(root.remoteConnectDialog && root.remoteConnectDialog.visible)
@@ -804,6 +865,10 @@ ApplicationWindow {
             if (!root.shouldFocusActivePane())
                 return
 
+            if (root.scratchpadHost && root.scratchpadHost === root.activeFileView()) {
+                root.scratchpad.focusEditor()
+                return
+            }
             var subView = root.activeSubView()
             if (subView)
                 subView.forceActiveFocus()
@@ -837,6 +902,7 @@ ApplicationWindow {
     }
 
     function paneCommandsEnabled() {
+        if (root.editingScratchpad) return false
         const focus = root.activeFocusItem
         if (focus && focus.text !== undefined && focus.readOnly === false) return false
         if (root.terminalFocusPane() !== "") return false
@@ -1161,6 +1227,8 @@ ApplicationWindow {
         }
 
         if (!enable) {
+            if (root.scratchpadHost && root.scratchpadHost === root.fileViewForPane(root.scratchpadPane))
+                root.closeScratchpad()
             const secTerm = root.paneTerminal("secondary")
             if (secTerm && secTerm.open)
                 secTerm.open = false
@@ -2553,6 +2621,13 @@ ApplicationWindow {
     readonly property var newFileDialog: newFileDialogLoader.item
 
     // ── App Chooser dialog ──────────────────────────────────────────────────
+    function setDefaultApplication(mimeType, desktopFile) {
+        const error = fsModel.setDefaultApp(mimeType, desktopFile)
+        if (!error)
+            toast.show(qsTr("Default application saved"), "success")
+        return error
+    }
+
     Loader {
         id: appChooserDialogLoader
         objectName: "appChooserDialogLoader"
@@ -2573,10 +2648,12 @@ ApplicationWindow {
                 property bool makeDefault: false
                 property var allApps: []
                 property string searchText: ""
+                property string errorText: ""
 
                 onOpened: {
                     appSearchField.text = ""
                     appChooserDialog.searchText = ""
+                    appChooserDialog.errorText = ""
                     appChooserDialog.allApps = root.paneBaseModel(root.activePane).allInstalledApps()
                     appSearchField.inputItem.forceActiveFocus()
                 }
@@ -2660,48 +2737,42 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: {
-                                            if (appChooserDialog.makeDefault && appChooserDialog.mimeType !== "")
-                                                root.paneBaseModel(root.activePane).setDefaultApp(appChooserDialog.mimeType, modelData.desktopFile)
+                                            if (appChooserDialog.makeDefault && appChooserDialog.mimeType !== "") {
+                                                const error = root.setDefaultApplication(appChooserDialog.mimeType, modelData.desktopFile)
+                                                if (error) toast.show(error, "error")
+                                            }
                                             fileOps.openFileWith(appChooserDialog.filePath, modelData.desktopFile)
                                             appChooserDialog.close()
                                         }
                                     }
                                 }
 
-                                Rectangle {
-                                    id: setDefaultBtn
-                                    Layout.preferredWidth: setDefaultLabel.implicitWidth + 16
-                                    Layout.preferredHeight: 24
+                                Q.Button {
+                                    objectName: "makeDefaultApplication_" + index
                                     Layout.alignment: Qt.AlignVCenter
-                                    radius: Theme.radiusSmall
-                                    color: setDefaultMa.containsMouse
-                                        ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.2)
-                                        : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.1)
-                                    visible: delegateHover.hovered && appChooserDialog.mimeType !== ""
-
-                                    Text {
-                                        id: setDefaultLabel
-                                        anchors.centerIn: parent
-                                        text: "Set Default"
-                                        color: Theme.accent
-                                        font.pointSize: Theme.fontSmall
-                                        font.weight: Font.DemiBold
-                                    }
-
-                                    MouseArea {
-                                        id: setDefaultMa
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            root.paneBaseModel(root.activePane).setDefaultApp(appChooserDialog.mimeType, modelData.desktopFile)
+                                    visible: appChooserDialog.mimeType !== ""
+                                    text: qsTr("Make Default")
+                                    variant: "ghost"
+                                    size: "small"
+                                    onClicked: {
+                                        appChooserDialog.errorText = root.setDefaultApplication(appChooserDialog.mimeType, modelData.desktopFile)
+                                        if (!appChooserDialog.errorText)
                                             appChooserDialog.close()
-                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    visible: appChooserDialog.errorText !== ""
+                    text: appChooserDialog.errorText
+                    textFormat: Text.PlainText
+                    color: Theme.error
+                    font.pointSize: Theme.fontSmall
+                    wrapMode: Text.Wrap
                 }
 
                 Text {
@@ -3176,8 +3247,9 @@ ApplicationWindow {
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
                                                 if (!modelData.isDefault) {
-                                                    propertiesDialog.fileModelRef.setDefaultApp(propertiesDialog.props.mimeType, modelData.desktopFile)
-                                                    propertiesDialog.apps = propertiesDialog.fileModelRef.availableApps(propertiesDialog.props.mimeType)
+                                                    const error = root.setDefaultApplication(propertiesDialog.props.mimeType, modelData.desktopFile)
+                                                    if (error) toast.show(error, "error")
+                                                    else propertiesDialog.apps = propertiesDialog.fileModelRef.availableApps(propertiesDialog.props.mimeType)
                                                 }
                                             }
                                         }
@@ -3679,7 +3751,8 @@ ApplicationWindow {
                 onOpenInNewTabRequested: (path) => root.openPathInNewTab(path)
                 onOpenWithRequested: (path, desktopFile) => fileOps.openFileWith(path, desktopFile)
                 onSetDefaultAppRequested: (mimeType, desktopFile) => {
-                    root.paneBaseModel(root.activePane).setDefaultApp(mimeType, desktopFile)
+                    const error = root.setDefaultApplication(mimeType, desktopFile)
+                    if (error) toast.show(error, "error")
                 }
                 onChooseAppRequested: (path, mimeType) => {
                     appChooserDialogLoader.active = true
@@ -3946,7 +4019,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Backspace"
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: root.goActivePaneBack()
     }
 
@@ -4057,13 +4130,13 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["focus_next_pane"]
-        enabled: root.paneCommandsEnabled()
+        enabled: root.editingScratchpad || root.paneCommandsEnabled()
         onActivated: root.focusNextPane()
     }
 
     Shortcut {
         sequence: config.shortcutMap["focus_previous_pane"]
-        enabled: root.paneCommandsEnabled()
+        enabled: root.editingScratchpad || root.paneCommandsEnabled()
         onActivated: root.focusNextPane()
     }
 
@@ -4144,7 +4217,7 @@ ApplicationWindow {
     // File operations
     Shortcut {
         sequence: config.shortcutMap["copy"]
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: {
             var paths = getSelectedPaths()
             if (paths.length > 0) clipboard.copy(paths)
@@ -4153,7 +4226,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["cut"]
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: {
             var paths = getSelectedPaths()
             if (paths.length > 0) clipboard.cut(paths)
@@ -4162,7 +4235,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["paste"]
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: {
             if (!clipboard.hasContent && !fileOps.hasClipboardImage()) return
             if (root.paneIsRecents(activePane)) return
@@ -4174,7 +4247,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["trash"]
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: {
             var paths = getSelectedPaths()
             if (paths.length === 0) return
@@ -4189,7 +4262,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["permanent_delete"]
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: {
             var paths = getSelectedPaths()
             if (paths.length > 0) {
@@ -4201,19 +4274,19 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["undo"]
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: { if (undoManager.canUndo) undoManager.undo() }
     }
 
     Shortcut {
         sequence: config.shortcutMap["redo"]
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: { if (undoManager.canRedo) undoManager.redo() }
     }
 
     Shortcut {
         sequence: config.shortcutMap["select_all"]
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: {
             var view = root.activeFileView()
             if (view) view.selectAll()
@@ -4222,11 +4295,13 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["context_menu"]
+        enabled: !root.editingScratchpad
         onActivated: root.showContextMenuForActiveSelection()
     }
 
     Shortcut {
         sequence: "Menu"
+        enabled: !root.editingScratchpad
         onActivated: root.showContextMenuForActiveSelection()
     }
 
@@ -4247,6 +4322,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["properties"]
+        enabled: !root.editingScratchpad
         onActivated: {
             var path = root.selectedOrCurrentPropertiesPath()
             if (path)
@@ -4256,6 +4332,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["rename"]
+        enabled: !root.editingScratchpad
         onActivated: {
             var paths = getSelectedPaths()
             root.toggleRenameWorkflow(paths)
@@ -4264,6 +4341,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["new_folder"]
+        enabled: !root.editingScratchpad
         onActivated: {
             var dest = root.isRecentsView ? "" : panePath(activePane)
             root.toggleNewFolderDialog(dest)
@@ -4272,6 +4350,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["new_file"]
+        enabled: !root.editingScratchpad
         onActivated: {
             var dest = root.isRecentsView ? "" : panePath(activePane)
             root.toggleNewFileDialog(dest)
@@ -4281,7 +4360,7 @@ ApplicationWindow {
     // Quick preview (spacebar)
     Shortcut {
         sequence: config.shortcutMap["quick_preview"]
-        enabled: !root.editingFolderFilter
+        enabled: !root.editingPaneText
         onActivated: {
             if (root.quickPreview && root.quickPreview.active) {
                 root.quickPreview.active = false
@@ -4315,6 +4394,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         enabled: root.searchMode
+                 && !root.editingScratchpad
                  && !(contextMenuLoader.item && contextMenuLoader.item.visible)
                  && !(sidebarContextMenuLoader.item && sidebarContextMenuLoader.item.visible)
                  && !(root.quickPreview && root.quickPreview.active)
@@ -4877,6 +4957,8 @@ ApplicationWindow {
                                 title: root.paneDisplayName("primary")
                                 activePaneHeader: root.activePane === "primary"
                                 viewZoomPercent: primaryFileViewContainer.viewZoomPercent
+                                scratchpadAvailable: primaryFileViewContainer.scratchpadAvailable
+                                onScratchpadRequested: root.openScratchpad("primary", primaryFileViewContainer)
                             }
 
                             FileViewContainer {
@@ -4896,6 +4978,9 @@ ApplicationWindow {
                                 viewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
                                 currentPath: root.panePath("primary")
                                 showComputer: root.paneIsComputer("primary")
+                                scratchpadAvailable: root.scratchpadDirectory("primary") !== ""
+                                scratchpadOverlay: root.scratchpadHost
+                                onScratchpadRequested: host => root.openScratchpad("primary", host)
 
                                 onInteractionStarted: root.setActivePane("primary")
                                 onFileActivated: (filePath, isDirectory) => root.handlePaneFileActivated("primary", filePath, isDirectory)
@@ -4996,6 +5081,8 @@ ApplicationWindow {
                                     title: root.paneDisplayName("secondary")
                                     activePaneHeader: root.activePane === "secondary"
                                     viewZoomPercent: secondaryFileViewContainer.viewZoomPercent
+                                    scratchpadAvailable: secondaryFileViewContainer.scratchpadAvailable
+                                    onScratchpadRequested: root.openScratchpad("secondary", secondaryFileViewContainer)
                                 }
 
                                 FileViewContainer {
@@ -5015,6 +5102,9 @@ ApplicationWindow {
                                     viewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
                                     currentPath: root.panePath("secondary")
                                     showComputer: root.paneIsComputer("secondary")
+                                    scratchpadAvailable: root.scratchpadDirectory("secondary") !== ""
+                                    scratchpadOverlay: root.scratchpadHost
+                                    onScratchpadRequested: host => root.openScratchpad("secondary", host)
 
                                     onInteractionStarted: root.setActivePane("secondary")
                                     onFileActivated: (filePath, isDirectory) => root.handlePaneFileActivated("secondary", filePath, isDirectory)
@@ -5120,6 +5210,13 @@ ApplicationWindow {
             QuickPreview {
                 id: quickPreviewItem
                 objectName: "quickPreview"
+                scratchpadAvailable: root.scratchpadDirectory(root.activePane) !== ""
+                scratchpadOpen: root.scratchpadHost === quickPreviewItem.scratchpadHost
+                onScratchpadRequested: root.openScratchpad(root.activePane, quickPreviewItem.scratchpadHost)
+                onActiveChanged: {
+                    if (!quickPreviewItem.active && root.scratchpadHost === quickPreviewItem.scratchpadHost)
+                        root.closeScratchpad()
+                }
                 onOpenRequested: (path, isDirectory) => {
                     if (isDirectory) {
                         root.navigateActivePaneTo(path)
@@ -5144,6 +5241,23 @@ ApplicationWindow {
         }
     }
     readonly property var quickPreview: quickPreviewLoader.item
+    readonly property var scratchpad: scratchpadLoader.item
+
+    Loader {
+        id: scratchpadLoader
+        parent: root.scratchpadHost || root.contentItem
+        anchors.fill: parent
+        z: 200
+        visible: root.scratchpadHost !== null
+        active: false
+        sourceComponent: ScratchpadEditor {
+            onDismissed: root.closeScratchpad()
+            onSaved: name => {
+                root.closeScratchpad()
+                toast.show(qsTr("Saved %1").arg(name), "success")
+            }
+        }
+    }
 
     // ── Toast notifications ──────────────────────────────────────────────────
     Toast {
@@ -5197,6 +5311,13 @@ ApplicationWindow {
             fsModel.refresh()
             splitFsModel.refresh()
             root.updateSelectionStatus()
+
+            if (operationId >= 0 && root.scratchpad && root.scratchpad.saveOperation === operationId) {
+                root.scratchpad.finishSave(success, error)
+                if (!success && !root.scratchpad.visible)
+                    toast.show(error || qsTr("Could not save the scratchpad"), "error")
+                return
+            }
 
             var waiting = root._operationCallbacks[operationId]
             if (waiting !== undefined) {

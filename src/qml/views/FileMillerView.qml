@@ -10,6 +10,9 @@ FocusScope {
 
     property var fileModel: null
     property bool editingFolderFilter: false
+    property bool scratchpadAvailable: false
+    property bool scratchpadOpen: false
+    readonly property alias scratchpadHost: previewColumn
     // Only the search proxy has a searchQuery; other models read undefined.
     property bool literalHighlight: false
     readonly property string highlightQuery:
@@ -24,6 +27,7 @@ FocusScope {
 
     signal fileActivated(string filePath, bool isDirectory)
     signal filterKeyPressed(var event)
+    signal scratchpadRequested()
     signal contextMenuRequested(string filePath, bool isDirectory, point position)
     signal selectionChanged()
     signal interactionStarted()
@@ -186,7 +190,7 @@ FocusScope {
     }
 
     function ensureCurrentColumnFocus() {
-        if (!root.visible || !root.fileModel || root.editingFolderFilter) return
+        if (!root.visible || !root.fileModel || root.editingFolderFilter || root.scratchpadOpen) return
         currentColumn.forceActiveFocus()
         if (currentColumn.cursorIndex >= 0) {
             currentColumn.positionViewAtIndex(currentColumn.cursorIndex, ListView.Contain)
@@ -682,7 +686,7 @@ FocusScope {
                 focusScheduled = true
                 Qt.callLater(function() {
                     focusScheduled = false
-                    if (root.editingFolderFilter) {
+                    if (root.editingFolderFilter || root.scratchpadOpen) {
                         autoSelectFirst = false
                         return
                     }
@@ -1405,6 +1409,7 @@ FocusScope {
                 event.accepted = true
             }
 
+            Keys.enabled: !root.scratchpadOpen
             Keys.onPressed: event => handlePreviewKey(event)
 
             function handlePdfWheel(wheel) {
@@ -1470,6 +1475,25 @@ FocusScope {
             Column {
                 anchors.fill: parent
 
+                Item {
+                    id: scratchpadBar
+                    width: parent.width
+                    visible: root.scratchpadAvailable
+                    height: visible ? scratchpadButton.implicitHeight + 4 : 0
+
+                    Q.Button {
+                        id: scratchpadButton
+                        objectName: "millerScratchpadButton"
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Scratchpad")
+                        variant: "ghost"
+                        size: "small"
+                        onClicked: root.scratchpadRequested()
+                    }
+                }
+
                 PreviewZoomControls {
                     id: zoomControls
                     objectName: "millerPreviewZoom"
@@ -1493,7 +1517,7 @@ FocusScope {
                 Item {
                     id: previewArea
                     width: parent.width
-                    height: parent.height - infoBar.height - zoomControls.height
+                    height: Math.max(0, parent.height - infoBar.height - zoomControls.height - scratchpadBar.height)
 
                     // Directory listing
                     ListView {

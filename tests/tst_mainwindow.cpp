@@ -371,6 +371,184 @@ private slots:
         QVERIFY(fileImage(compact)->property("source").toString().contains("fileColors=theme"));
     }
 
+    void testChooseApplicationMakesDefaultAndReportsFailure()
+    {
+        if (QStandardPaths::findExecutable("gio").isEmpty())
+            QSKIP("GIO is required");
+
+        App app;
+        const QString userConfig = app.home.filePath("user-config");
+        const QString systemConfig = app.home.filePath("system-config");
+        const QString data = app.home.filePath("data");
+        QVERIFY(QDir().mkpath(data + "/applications"));
+        QVERIFY(QDir().mkpath(systemConfig));
+        QFile blocked(userConfig);
+        QVERIFY(blocked.open(QIODevice::WriteOnly));
+        blocked.close();
+        QFile desktop(data + "/applications/hyprfm-test-editor.desktop");
+        QVERIFY(desktop.open(QIODevice::WriteOnly));
+        desktop.write("[Desktop Entry]\nType=Application\nName=Editor\nExec=true %f\nMimeType=application/json;\n");
+        desktop.close();
+        QFile fallback(systemConfig + "/mimeapps.list");
+        QVERIFY(fallback.open(QIODevice::WriteOnly));
+        fallback.write("[Default Applications]\napplication/json=hyprfm-test-editor.desktop;\n");
+        fallback.close();
+
+        const QMap<QByteArray, QByteArray> environment {
+            {"XDG_CONFIG_HOME", userConfig.toUtf8()}, {"XDG_CONFIG_DIRS", systemConfig.toUtf8()},
+            {"XDG_DATA_HOME", data.toUtf8()}, {"XDG_DATA_DIRS", data.toUtf8()},
+            {"XDG_CURRENT_DESKTOP", "umbriel"}
+        };
+        QMap<QByteArray, QByteArray> previous;
+        for (auto iter = environment.cbegin(); iter != environment.cend(); ++iter) {
+            previous.insert(iter.key(), qgetenv(iter.key().constData()));
+            qputenv(iter.key().constData(), iter.value());
+        }
+        auto restore = qScopeGuard([&previous] {
+            for (auto iter = previous.cbegin(); iter != previous.cend(); ++iter) {
+                if (iter.value().isNull()) qunsetenv(iter.key().constData());
+                else qputenv(iter.key().constData(), iter.value());
+            }
+        });
+
+        QVERIFY(app.load());
+        auto *chooserLoader = app.item("appChooserDialogLoader");
+        QVERIFY(chooserLoader && chooserLoader->setProperty("active", true));
+        auto *chooser = app.window->property("appChooserDialog").value<QQuickItem *>();
+        QVERIFY(chooser);
+        QVERIFY(chooser->setProperty("mimeType", "text/plain"));
+        QVERIFY(QMetaObject::invokeMethod(chooser, "open"));
+        QTRY_VERIFY(App::findItem(chooser, "makeDefaultApplication_0"));
+        auto *button = App::findItem(chooser, "makeDefaultApplication_0");
+        QVERIFY(button->isVisible());
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
+        QTRY_VERIFY(!chooser->property("errorText").toString().isEmpty());
+        QVERIFY(chooser->isVisible());
+
+        QVERIFY(blocked.remove());
+        QVERIFY(QDir().mkpath(userConfig));
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
+        QTRY_VERIFY2(!chooser->isVisible(), qPrintable(chooser->property("errorText").toString()));
+        auto *model = app.engine.rootContext()->contextProperty("fsModel").value<FileSystemModel *>();
+        QVERIFY(model);
+        QCOMPARE(model->defaultApp("text/plain"), QString("hyprfm-test-editor.desktop"));
+        QVERIFY(QFile::exists(userConfig + "/mimeapps.list"));
+    }
+
+    void testScratchpadInSplitAndPreviews_data()
+    {
+        QTest::addColumn<QString>("surface");
+        QTest::newRow("split") << QString("split");
+        QTest::newRow("columns") << QString("columns");
+        QTest::newRow("quick") << QString("quick");
+    }
+
+    void testScratchpadInSplitAndPreviews()
+    {
+        QFETCH(QString, surface);
+        App app;
+        const QString directory = app.home.filePath("notes");
+        QVERIFY(QDir().mkpath(directory));
+        const QString original = app.home.filePath("original.txt");
+        const auto writeFile = [](const QString &path, const QByteArray &contents) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+        };
+        QVERIFY(writeFile(original, "keep this"));
+        QVERIFY(app.load());
+        app.window->resize(1250, 800);
+        auto *tab = app.tabModel->activeTab();
+        QVERIFY(tab);
+        QQuickItem *button = nullptr;
+        QString target = directory;
+        if (surface == "split") {
+            tab->navigateTo(app.home.path());
+            QVERIFY(QMetaObject::invokeMethod(app.window, "toggleSplitView"));
+            tab->navigateSecondaryTo(directory);
+            QTRY_COMPARE(app.window->property("splitTransitionProgress").toReal(), 1.0);
+            auto *header = app.item("secondaryPaneHeader");
+            QVERIFY(header);
+            button = App::findItem(header, "splitScratchpadButton");
+        } else if (surface == "columns") {
+            tab->navigateTo(directory);
+            tab->setViewMode("miller");
+            QTRY_VERIFY(app.item("millerScratchpadButton"));
+            button = app.item("millerScratchpadButton");
+        } else {
+            tab->navigateTo(app.home.path());
+            target = app.home.path();
+            QVERIFY(QMetaObject::invokeMethod(app.window, "showQuickPreview", Q_ARG(QVariant, original)));
+            QTRY_VERIFY(app.item("quickScratchpadButton"));
+            button = app.item("quickScratchpadButton");
+        }
+        QVERIFY(button && button->isVisible());
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
+        QTRY_VERIFY(app.item("scratchpadEditor"));
+        auto *editor = app.item("scratchpadEditor");
+        auto *note = App::findItem(editor, "scratchpadText");
+        auto *name = App::findItem(editor, "scratchpadFileName");
+        auto *save = App::findItem(editor, "scratchpadSave");
+        QVERIFY(note && name && save);
+        QTRY_VERIFY(note->hasActiveFocus());
+        QCOMPARE(editor->property("directory").toString(), target);
+        QVERIFY(name->property("text").toString().endsWith(".txt"));
+        QVERIFY(!save->isEnabled());
+
+        QTest::keyClick(app.window, Qt::Key_A);
+        QTest::keyClick(app.window, Qt::Key_Space);
+        QTest::keyClick(app.window, Qt::Key_B);
+        QTest::keyClick(app.window, Qt::Key_Return);
+        QTest::keyClick(app.window, Qt::Key_C);
+        QTest::keyClick(app.window, Qt::Key_Backspace);
+        QTest::keyClick(app.window, Qt::Key_Delete);
+        QCOMPARE(note->property("text").toString(), QString("a b\n"));
+        QVERIFY(QFile::exists(original));
+        QVERIFY(save->isEnabled());
+
+        if (surface == "split") {
+            QTest::keyClick(app.window, Qt::Key_F6);
+            QTRY_COMPARE(app.window->property("activePane").toString(), QString("primary"));
+            QTRY_VERIFY(!note->hasActiveFocus());
+            QTest::keyClick(app.window, Qt::Key_F6);
+            QTRY_COMPARE(app.window->property("activePane").toString(), QString("secondary"));
+            QTRY_VERIFY(note->hasActiveFocus());
+        }
+        QTest::keyClick(app.window, Qt::Key_Escape);
+        QTRY_VERIFY(!editor->isVisible());
+        if (surface == "split") {
+            auto *header = app.item("primaryPaneHeader");
+            QVERIFY(header);
+            button = App::findItem(header, "splitScratchpadButton");
+        } else if (surface == "quick") {
+            QVERIFY(app.item("quickPreview")->property("active").toBool());
+        }
+        QVERIFY(button && button->isVisible());
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
+        QTRY_VERIFY(note->hasActiveFocus());
+        QCOMPARE(note->property("text").toString(), QString("a b\n"));
+        QCOMPARE(editor->property("directory").toString(), target);
+
+        const QString occupied = target + "/taken.txt";
+        QVERIFY(writeFile(occupied, "existing"));
+        QVERIFY(name->setProperty("text", "taken.txt"));
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(save));
+        QTRY_VERIFY(!editor->property("errorText").toString().isEmpty());
+        QVERIFY(editor->isVisible());
+        QCOMPARE(note->property("text").toString(), QString("a b\n"));
+        QFile existing(occupied);
+        QVERIFY(existing.open(QIODevice::ReadOnly));
+        QCOMPARE(existing.readAll(), QByteArray("existing"));
+
+        QVERIFY(name->setProperty("text", "my note.txt"));
+        note->forceActiveFocus();
+        QTest::keyClick(app.window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(!editor->isVisible());
+        QFile saved(target + "/my note.txt");
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(saved.readAll(), QByteArray("a b\n"));
+        QVERIFY(!editor->property("hasDraft").toBool());
+    }
+
     void testPreviewZoomIsLocalAndFollowsContent_data()
     {
         QTest::addColumn<bool>("quick");
