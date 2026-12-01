@@ -413,6 +413,9 @@ Rectangle {
                     visible: !root.filePickerMode
                     enabled: root.scratchpadAvailable
                     opacity: enabled ? 1.0 : 0.45
+                    color: root.scratchpadOpen
+                        ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, hovered ? 0.34 : 0.26)
+                        : (hovered ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.1) : "transparent")
                     activeFocusOnTab: enabled
                     border.width: activeFocus ? 1 : 0
                     border.color: Theme.accent

@@ -498,6 +498,11 @@ private slots:
         QVERIFY(button && button->isVisible());
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
         QTRY_VERIFY(app.item("scratchpadEditor"));
+        if (!quick) {
+            QTest::mouseMove(app.window, QPoint(0, app.window->height() / 2));
+            QTRY_VERIFY(!button->property("hovered").toBool());
+            QTRY_VERIFY(button->property("color").value<QColor>().alphaF() >= 0.25);
+        }
         QCOMPARE(tab->splitViewEnabled(), opensSplit || existingSplit);
         QCOMPARE(tab->currentPath(), existingSplit ? app.home.path() : directory);
         QQuickItem *host = nullptr;
@@ -549,6 +554,8 @@ private slots:
         }
         QTest::keyClick(app.window, Qt::Key_Escape);
         QTRY_VERIFY(!editor->isVisible());
+        if (!quick)
+            QTRY_COMPARE(button->property("color").value<QColor>().alpha(), 0);
         QCOMPARE(tab->splitViewEnabled(), existingSplit);
         if (opensSplit) {
             QCOMPARE(app.window->property("activePane").toString(), QString("primary"));
@@ -586,6 +593,8 @@ private slots:
         note->forceActiveFocus();
         QTest::keyClick(app.window, Qt::Key_S, Qt::ControlModifier);
         QTRY_VERIFY(!editor->isVisible());
+        if (!quick)
+            QTRY_COMPARE(button->property("color").value<QColor>().alpha(), 0);
         QCOMPARE(tab->splitViewEnabled(), existingSplit);
         QFile saved(directory + "/my note.txt");
         QVERIFY(saved.open(QIODevice::ReadOnly));
