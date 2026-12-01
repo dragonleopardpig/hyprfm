@@ -572,6 +572,8 @@ private slots:
         const QString occupied = directory + "/taken.txt";
         QVERIFY(writeFile(occupied, "existing"));
         QVERIFY(name->setProperty("text", "taken.txt"));
+        QTRY_VERIFY(editor->contains(editor->mapFromScene(app.center(save))));
+        QTRY_VERIFY(QRect(QPoint(), app.window->size()).contains(app.center(save)));
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(save));
         QTRY_VERIFY(!editor->property("errorText").toString().isEmpty());
         QVERIFY(editor->isVisible());
