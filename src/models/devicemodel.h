@@ -76,6 +76,7 @@ public:
     // deviceMounted or mountError).  By device path: the row may move while the
     // user types.
     Q_INVOKABLE void unlock(const QString &devicePath, const QString &passphrase);
+    Q_INVOKABLE void cancelUnlock(const QString &devicePath);
 
     // A readable name for a filesystem without a label, e.g. "2.0 TB FAT
     // volume", in place of the UUID that names its automatic mount point.
@@ -118,12 +119,15 @@ private:
     void unmountFuse(const QString &mountPoint, const QString &label);
     void mountUDisksFilesystem(const QString &objectPath, const QString &fsType,
                                const QString &label);
+    void probeAndMountUnlockedObject(const QString &objectPath, const QString &fallbackLabel);
     void probeMountUsage(const QString &mountPoint);
     void applyMountUsage(const QString &mountPoint, qint64 total, qint64 free);
 
     struct MountUsage { qint64 total = 0; qint64 free = 0; };
     QHash<QString, MountUsage> m_mountUsage;
     QSet<QPair<QString, QByteArray>> m_mountProbesPending;
+    QSet<QString> m_unlockingDevices;
+    QSet<QString> m_canceledUnlocks;
 
     QList<DeviceEntry> m_devices;
     GVolumeMonitor *m_volumeMonitor = nullptr;

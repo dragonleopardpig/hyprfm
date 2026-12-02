@@ -7,6 +7,7 @@ import Quill as Q
 Item {
     id: root
     property Item scope: null
+    property Item wheelScope: scope
     property bool available: true
     property Flickable scrollTarget: null
     property Flickable keyboardScrollTarget: scrollTarget
@@ -184,10 +185,23 @@ Item {
         enabled: root.keysActive
         onActivated: root.reset()
     }
+    WheelHandler {
+        // Also handle Ctrl+Wheel directly over the zoom bar itself (outside wheelScope).
+        enabled: root.available && !!root.wheelScope && root.wheelScope !== root
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        acceptedModifiers: Qt.ControlModifier
+        onWheel: wheel => { blocking = root.wheelZoom(wheel) }
+    }
+    WheelHandler {
+        enabled: root.available && !!root.wheelScope && root.wheelScope !== root
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        acceptedModifiers: Qt.ControlModifier | Qt.ShiftModifier
+        onWheel: wheel => { blocking = root.wheelZoom(wheel) }
+    }
     Item {
-        // Input stays local to this preview; ordinary scrolling and other
-        // modifiers continue to its content instead of changing file-view zoom.
-        parent: root.scope ? root.scope : root
+        // Input stays local to the preview viewport; ordinary scrolling and
+        // other modifiers continue to its content instead of changing file-view zoom.
+        parent: root.wheelScope ? root.wheelScope : root
         anchors.fill: parent
         z: 100
         enabled: root.available

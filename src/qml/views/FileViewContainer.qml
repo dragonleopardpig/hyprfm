@@ -57,8 +57,9 @@ Item {
         anchors.fill: parent
         z: 100
         fileView: root.activeView()
-        viewZoomEnabled: !root.showComputer
-        previewControls: !root.showComputer && root.viewMode === "miller" && root.millerViewItem ? root.millerViewItem.previewControls : null
+        viewZoomEnabled: !root.showComputer && root.scratchpadOverlay !== root
+        previewControls: !root.showComputer && root.viewMode === "miller" && root.millerViewItem
+            && !root.millerViewItem.scratchpadOpen ? root.millerViewItem.previewControls : null
     }
 
     function clamp(value, lo, hi) {
@@ -145,6 +146,9 @@ Item {
     function handleFilterKey(event) {
         if (!folderFilterEnabled || !folderFilterModel || !fileModel || showComputer)
             return
+        const view = activeView()
+        if (view && view.inlineEdit && (view.inlineEdit.active || view.inlineEdit.pending))
+            return
         if (event.key === Qt.Key_Escape && folderFilterOpen) {
             closeFolderFilter(true)
             event.accepted = true
@@ -186,8 +190,12 @@ Item {
     }
 
     function focusFirstFilteredFile() {
-        if (displayedModel && displayedModel.rowCount() > 0)
-            focusPath(displayedModel.filePath(0), true)
+        if (displayedModel && displayedModel.rowCount() > 0) {
+            const firstPath = displayedModel.filePath
+                ? displayedModel.filePath(0)
+                : (displayedModel.data(displayedModel.index(0, 0), 258) || "")
+            focusPath(firstPath, true)
+        }
     }
 
     Rectangle {

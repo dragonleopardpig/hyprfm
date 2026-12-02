@@ -147,7 +147,7 @@ FocusScope {
     // draws a broken-image glyph for every one. Each segment is encoded, so a
     // folder with a space or a '#' in its name still resolves.
     readonly property url documentBaseUrl: {
-        if (!root.isRichDocument || root.filePath === "")
+        if (!root.isRichDocument || root.filePath === "" || root.isTrashUri)
             return ""
         var dir = root.filePath.substring(0, root.filePath.lastIndexOf("/"))
         return "file://" + dir.split("/").map(encodeURIComponent).join("/") + "/"
@@ -167,6 +167,7 @@ FocusScope {
 
     PreviewLoader {
         id: previewLoader
+        active: root.active
         path: root.isRemoteUri ? "" : root.filePath
         kind: root.previewKind
         onPdfPageCountChanged: {
@@ -735,6 +736,7 @@ FocusScope {
                 objectName: "quickPreviewZoom"
                 Layout.fillWidth: true
                 scope: root
+                wheelScope: previewViewport
                 sourceAvailable: root.sourceAvailable
                 showingSource: root.showingSource
                 onSourceToggled: previewLoader.toggleSource()
@@ -743,7 +745,7 @@ FocusScope {
                 keyboardScrollTarget: (root.isDirectory || root.isArchive) ? directoryPreviewList
                     : root.isFont ? fontPreviewFlick : scrollTarget
                 pageWheel: root.isPaginatedDoc ? root.handlePdfWheel : null
-                available: root.active && (root.isImage || root.isPaginatedDoc || root.isText)
+                available: root.active && !root.scratchpadOpen && (root.isImage || root.isPaginatedDoc || root.isText)
             }
 
             RowLayout {
@@ -752,6 +754,7 @@ FocusScope {
                 spacing: 16
 
                 Rectangle {
+                    id: previewViewport
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     radius: Theme.radiusMedium
@@ -891,9 +894,26 @@ FocusScope {
                         HtmlPreviewLoader {
                             id: htmlPreview
                             anchors.fill: parent
-                            html: !root.showingSource && root.textPreview.htmlDocument ? root.textPreview.content : ""
+                            html: root.active && !root.showingSource && root.textPreview.htmlDocument ? root.textPreview.content : ""
                             baseUrl: root.documentBaseUrl
                             zoom: zoomControls.factor
+                            onNavigationKeyPressed: event => {
+                                if (event.key === Qt.Key_Escape || event.key === Qt.Key_Space
+                                    || config.keyEventMatches("focus_previous_column", event.key, event.modifiers)) {
+                                    event.accepted = true
+                                    root.closePreview()
+                                } else if (event.key === Qt.Key_Left) {
+                                    event.accepted = true
+                                    root.cycleFile(-1)
+                                } else if (event.key === Qt.Key_Right) {
+                                    event.accepted = true
+                                    root.cycleFile(1)
+                                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    event.accepted = true
+                                    root.openRequested(root.filePath, root.isDirectory)
+                                    root.closePreview()
+                                }
+                            }
                         }
 
                         Flickable {
@@ -937,7 +957,7 @@ FocusScope {
                                     ? textPreview.error
                                     : (textPreview.isBinary
                                         ? "This file looks binary and cannot be previewed as text."
-                                        : (textPreview.usesBat && textPreview.html !== ""
+                                        : (textPreview.usesBat && textPreview.html !== "" && !htmlPreview.ready
                                             ? (root.isRichDocument
                                                 ? markdownGraphics.preparedHtml
                                                 : textPreview.html)
@@ -952,7 +972,7 @@ FocusScope {
                                 MarkdownGraphics {
                                     id: markdownGraphics
                                     editor: textArea
-                                    html: root.isRichDocument ? root.textPreview.html : ""
+                                    html: root.isRichDocument && !htmlPreview.ready ? root.textPreview.html : ""
                                     zoom: zoomControls.factor
                                     availableWidth: textPreviewFlick.width - 24
                                 }

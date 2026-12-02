@@ -58,6 +58,7 @@
 #include "models/searchproxymodel.h"
 #include "services/searchservice.h"
 #include "services/undomanager.h"
+#include "services/markdownpreview.h"
 #include "services/previewservice.h"
 #include "services/metadataextractor.h"
 #include "services/diskusageservice.h"
@@ -113,8 +114,15 @@ public:
         // file. Allow its relative image, stylesheet and font references.
         if (asset && url.isLocalFile() && url.host().isEmpty()
             && base.isLocalFile() && base.host().isEmpty()
-            && base.path().endsWith(u'/') && QDir::cleanPath(url.path()).startsWith(base.path()))
-            return;
+            && base.path().endsWith(u'/')) {
+            const QString canonBase = QFileInfo(base.toLocalFile()).canonicalFilePath();
+            const QString canonTarget = QFileInfo(url.toLocalFile()).canonicalFilePath();
+            if (!canonBase.isEmpty() && !canonTarget.isEmpty()) {
+                const QString canonPrefix = canonBase == QLatin1String("/") ? canonBase : (canonBase + u'/');
+                if (canonTarget.startsWith(canonPrefix) && QFileInfo(canonTarget).isFile())
+                    return;
+            }
+        }
 
         info.block(true);
     }
@@ -907,6 +915,7 @@ int main(int argc, char *argv[])
     const bool desktopDark = DesktopColorScheme::prefersDark();
 
     // Create backend instances
+    warmMarkdownMathFonts();
     ConfigManager *config = new ConfigManager(configPath, &app, themeDirs, desktopDark);
     mark("ConfigManager loaded");
     app.setFont(resolveUiFont(config->fontFamily()));

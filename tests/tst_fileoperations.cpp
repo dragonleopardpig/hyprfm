@@ -113,6 +113,12 @@ private slots:
     // chosen. Test mode keeps the user's own mimeapps.list out of it.
     void testOpenFileAsksOnlyWithoutAChosenDefault()
     {
+        const QByteArray previousXdgConfigDirs = qgetenv("XDG_CONFIG_DIRS");
+        const bool hadXdgConfigDirs = qEnvironmentVariableIsSet("XDG_CONFIG_DIRS");
+        const QByteArray previousXdgDataDirs = qgetenv("XDG_DATA_DIRS");
+        const bool hadXdgDataDirs = qEnvironmentVariableIsSet("XDG_DATA_DIRS");
+        qputenv("XDG_CONFIG_DIRS", "/nonexistent");
+        qputenv("XDG_DATA_DIRS", "/nonexistent");
         const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
         const QString apps = QStandardPaths::writableLocation(QStandardPaths::ApplicationsLocation);
         QVERIFY(QDir().mkpath(config));
@@ -120,7 +126,18 @@ private slots:
         const QString list = config + "/mimeapps.list";
         const QString entry = apps + "/hyprfm-test-true.desktop";
         QFile::remove(list);
-        const auto cleanup = qScopeGuard([&] { QFile::remove(list); QFile::remove(entry); });
+        const auto cleanup = qScopeGuard([&] {
+            QFile::remove(list);
+            QFile::remove(entry);
+            if (hadXdgConfigDirs)
+                qputenv("XDG_CONFIG_DIRS", previousXdgConfigDirs);
+            else
+                qunsetenv("XDG_CONFIG_DIRS");
+            if (hadXdgDataDirs)
+                qputenv("XDG_DATA_DIRS", previousXdgDataDirs);
+            else
+                qunsetenv("XDG_DATA_DIRS");
+        });
         const auto write = [](const QString &path, const QByteArray &data) {
             QFile file(path);
             return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
@@ -1696,8 +1713,11 @@ private slots:
         // Cancel once extraction has clearly started (7z created its output
         // folder but cannot be done yet), so the operation must end early and
         // report a failure rather than extracting every file.
-        QTRY_VERIFY_WITH_TIMEOUT(
-            QFileInfo(extractDir.path() + QLatin1String("/payload")).exists(), 10000);
+        QElapsedTimer waitPayload;
+        waitPayload.start();
+        while (!QFileInfo(extractDir.path() + QLatin1String("/payload")).exists() && waitPayload.elapsed() < 10000)
+            QTest::qWait(2);
+        QVERIFY(QFileInfo(extractDir.path() + QLatin1String("/payload")).exists());
         ops.cancelTransfer(id);
         QTRY_VERIFY_WITH_TIMEOUT(!ops.busy(), 8000);
 
@@ -2062,6 +2082,49 @@ private slots:
         QVERIFY(!segments.isEmpty());
         QVERIFY(segments.at(0).toMap().value("label").toString() != QStringLiteral("Home"));
         QCOMPARE(segments.last().toMap().value("fullPath").toString(), home + "-backup");
+    }
+
+    void testSaveScratchpadPermissionsAndDestinationValidation()
+    {
+        TestDir dir;
+        const QString probePath = dir.path() + "/umask-probe.txt";
+        {
+            QFile probe(probePath);
+            QVERIFY(probe.open(QIODevice::WriteOnly));
+            probe.write("x");
+        }
+
+        FileOperations ops;
+        QSignalSpy finished(&ops, &FileOperations::operationFinished);
+
+        // Saving a scratchpad note honors the process umask rather than forcing 0600.
+        const int okId = ops.saveScratchpad(dir.path(), QStringLiteral("note.md"), QStringLiteral("# Hello\n"));
+        QVERIFY(ops.isScratchpadOperation(okId));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toBool(), true);
+        const QString savedPath = dir.path() + "/note.md";
+        QVERIFY(QFile::exists(savedPath));
+        QCOMPARE(QFileInfo(savedPath).permissions(), QFileInfo(probePath).permissions());
+
+        // Reject virtual computer:/// and local trash files destinations.
+        finished.clear();
+        const int compId = ops.saveScratchpad(QStringLiteral("computer:///"), QStringLiteral("bad.md"), QStringLiteral("x"));
+        QVERIFY(compId >= 0);
+        QVERIFY(ops.isScratchpadOperation(compId));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toBool(), false);
+        QVERIFY(!finished.at(0).at(1).toString().isEmpty());
+
+        const QString trashFiles = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+            + QStringLiteral("/Trash/files");
+        QVERIFY(QDir().mkpath(trashFiles));
+        finished.clear();
+        const int trashId = ops.saveScratchpad(trashFiles, QStringLiteral("trashed.md"), QStringLiteral("x"));
+        QVERIFY(trashId >= 0);
+        QVERIFY(ops.isScratchpadOperation(trashId));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(finished.at(0).at(0).toBool(), false);
+        QVERIFY(!QFile::exists(trashFiles + "/trashed.md"));
     }
 };
 

@@ -9,6 +9,7 @@ Rectangle {
 
     property bool filePickerMode: false
     property var activeTab: null
+    property bool delegateTabClose: false
     property string navigationPath: ""
     property bool canGoBack: false
     property bool canGoForward: false
@@ -72,6 +73,7 @@ Rectangle {
     signal sidebarToggleRequested()
     signal backRequested()
     signal forwardRequested()
+    signal closeTabRequested(int index)
     signal upRequested()
     signal navigateRequested(string targetPath)
     signal splitRequested(string orientation)
@@ -777,7 +779,10 @@ Rectangle {
                                             // Live index: closing another tab meanwhile shifts
                                             // ours, a frozen index would remove the wrong tab
                                             // (or none) and leave an invisible zero-width ghost.
-                                            tabModel.closeTab(tabDelegate.index)
+                                            if (root.delegateTabClose)
+                                                root.closeTabRequested(tabDelegate.index)
+                                            else
+                                                tabModel.closeTab(tabDelegate.index)
                                         }
                                     }
                                 }

@@ -76,7 +76,7 @@ HyprFM is a Qt6/QML file manager designed to feel native on Hyprland: lightweigh
 - **Compact view** (`Ctrl+4`): small icons beside filenames, arranged in columns that fill downwards and scroll sideways
 - **Miller columns** (`Ctrl+2`): parent · current · live preview, the macOS Finder favorite
 - **Image and video thumbnails** in detailed and Miller views
-- **Quick preview** (`Space`): full-screen overlay for images, video (poster frame), PDFs, text, Markdown and HTML, with a metadata sidebar
+- **Quick preview** (`Space`): full-screen overlay for images, video (poster frame), PDFs, e-books and comics (EPUB, MOBI, AZW/AZW3, FB2, CBZ/CBT, XPS/OXPS, DjVu), text, Markdown and HTML, with a metadata sidebar
 - **Source view** switches between the rendered preview and literal source for Markdown, HTML, SVG, CSV, TSV and JSON in both preview panes.
 - **Trash by extension** offers to move all matching files in the clicked file’s folder to Trash after showing the match count.
 - **Preview zoom**: 25–400% in quick preview and the Miller preview pane, with a slider, `Ctrl+Scroll`, and `Ctrl+0` to reset while the preview has focus. Zoom stays with that preview when switching files; magnified images and PDF pages scroll.
@@ -131,7 +131,11 @@ HyprFM is a Qt6/QML file manager designed to feel native on Hyprland: lightweigh
 - **bat** for syntax-highlighted text previews
 - **md4c** for better Markdown previews (via `md2html`; without it Qt's own renderer is used, which handles raw HTML less well)
 - **ffmpeg** for video poster thumbnails
-- **Poppler** for PDF page previews
+- **Poppler** (`pdftoppm`, `pdfinfo`) for PDF page previews
+- **MuPDF** (`mutool`) for EPUB, MOBI, AZW, FictionBook, CBZ/CBT, and XPS previews
+- **DjVuLibre** (`ddjvu`, `djvused`) for DjVu previews
+- **Qt WebEngine** (`qt6-webengine`) for rendered HTML previews (falls back to Qt rich text when unavailable)
+- **JKQTPlotter** (`jkqtplotter`) for inline and display LaTeX math rendering in Markdown previews
 
 <div align="center">
 
@@ -267,7 +271,7 @@ The Flatpak script snapshots tracked working files and both submodules, includin
 
 On a non-NixOS host, if the Nix app stays running without showing a window, test with `QT_QUICK_BACKEND=software ./build/result-nix/bin/hyprfm`. Hardware rendering requires a graphics-driver setup compatible with the Nix Qt libraries.
 
-The Flatpak and Nix recipes build the built-in terminal (they bring their own Zig 0.17). The local AppImage includes it when Zig 0.17 is installed. Test file browsing, all three views, copy/move/trash/restore, archives, previews, clipboard and opening files in host apps in each format; network mounts need the session's GVFS services. The native file chooser portal needs host-side installation/configuration and is not registered by running an AppImage or installing a Flatpak.
+The Flatpak and Nix recipes build the built-in terminal (they bring their own Zig 0.17). The local AppImage includes it when Zig 0.17 is installed. Test file browsing, all four views, copy/move/trash/restore, archives, previews, clipboard and opening files in host apps in each format; network mounts need the session's GVFS services. The native file chooser portal needs host-side installation/configuration and is not registered by running an AppImage or installing a Flatpak.
 
 #### Dependencies
 
@@ -277,7 +281,7 @@ The Flatpak and Nix recipes build the built-in terminal (they bring their own Zi
 | **Built-in terminal (build)** | `zig` 0.17 and network access during the build: CMake downloads a pinned Ghostty commit and Zig fetches its dependencies. Without `zig` on `PATH` the terminal is left out; `-DHYPRFM_TERMINAL=OFF` leaves it out on purpose. |
 | **Required (runtime)** | `qt6-base`, `qt6-declarative`, `qt6-svg`, `qt6-wayland`, `glib2`, `xdg-utils` |
 | **Archives** | `tar`, `gzip`, `bzip2`, `xz`, `zstd`, `zip`, `unzip`, `p7zip` (`7z`), `libarchive` (`bsdtar`). Compress and extract call these by name, so a missing one only breaks that format. |
-| **Optional** | `kwindowsystem` / `KF6WindowSystem` (native KDE blur), `wl-clipboard` (clipboard on Wayland), `fd` (fast search), `bat` (syntax highlighting), `md4c` (rendered Markdown previews via `md2html`; see the note below), `git` (git status overlays), `gvfs` (SFTP/SMB/MTP; not needed for the trash), `gvfs-smb` (SMB), `gvfs-mtp` (Android/MTP phones), `ffmpeg` (video thumbnails), `exiftool` (metadata sidebar), `udisks2` (device mounting), `poppler` / `poppler-utils` (PDF previews via `pdftoppm`) |
+| **Optional** | `kwindowsystem` / `KF6WindowSystem` (native KDE blur), `qt6-webengine` (HTML previews), `jkqtplotter` (LaTeX math in Markdown previews), `wl-clipboard` (clipboard on Wayland), `fd` (fast search), `bat` (syntax highlighting), `md4c` (rendered Markdown previews via `md2html`; see the note below), `git` (git status overlays), `gvfs` (SFTP/SMB/MTP; not needed for the trash), `gvfs-smb` (SMB), `gvfs-mtp` (Android/MTP phones), `ffmpeg` (video thumbnails), `exiftool` (metadata sidebar), `udisks2` (device mounting), `poppler` / `poppler-utils` (PDF previews via `pdftoppm`/`pdfinfo`), `mupdf` (`mutool` for EPUB/MOBI/FB2/CBZ/XPS previews), `djvulibre` (`ddjvu`/`djvused` for DjVu previews) |
 
 A note on Markdown previews: `md2html` ships in the `md4c` package on Arch
 and Alpine, and in `pkgs.md4c` on Nix. Debian and Ubuntu package md4c's

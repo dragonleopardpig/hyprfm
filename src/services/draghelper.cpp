@@ -18,7 +18,8 @@ DragHelper::DragHelper(IconProvider *iconProvider, QObject *parent)
     : QObject(parent)
     , m_iconProvider(iconProvider)
 {
-    QCoreApplication::instance()->installEventFilter(this);
+    if (auto *app = QCoreApplication::instance())
+        app->installEventFilter(this);
 }
 
 bool DragHelper::active() const
@@ -35,8 +36,11 @@ bool DragHelper::eventFilter(QObject *watched, QEvent *event)
 {
     // QML's DragEvent exposes the proposed action but not the modifiers.
     if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove
-            || event->type() == QEvent::Drop)
+            || event->type() == QEvent::Drop) {
         m_dropModifiers = static_cast<QDropEvent *>(event)->modifiers();
+    } else if (event->type() == QEvent::DragLeave) {
+        m_dropModifiers = Qt::NoModifier;
+    }
     return QObject::eventFilter(watched, event);
 }
 

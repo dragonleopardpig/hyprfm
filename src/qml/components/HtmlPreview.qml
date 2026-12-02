@@ -5,12 +5,11 @@ import HyprFM.Html
 WebEngineView {
     id: page
     objectName: "browserHtmlPreview"
-    readonly property string html: parent.html
-    readonly property url baseUrl: parent.baseUrl
+    readonly property string html: parent ? parent.html : ""
+    readonly property url baseUrl: parent ? parent.baseUrl : ""
     property bool failed: false
 
-    focus: true
-    zoomFactor: parent.zoom
+    zoomFactor: parent ? parent.zoom : 1
     profile: OfflineProfile
     settings.javascriptEnabled: false
     settings.localContentCanAccessRemoteUrls: false
@@ -40,7 +39,11 @@ WebEngineView {
     onFileDialogRequested: request => { request.accepted = true }
 
     Keys.onShortcutOverride: event => {
-        if (event.matches(StandardKey.Copy) || event.matches(StandardKey.SelectAll))
+        if (event.matches(StandardKey.Copy) || event.matches(StandardKey.SelectAll)
+            || event.key === Qt.Key_Escape || event.key === Qt.Key_Space
+            || event.key === Qt.Key_Left || event.key === Qt.Key_Right
+            || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            || config.keyEventMatches("focus_previous_column", event.key, event.modifiers))
             event.accepted = true
     }
     Keys.onPressed: event => {
@@ -50,6 +53,11 @@ WebEngineView {
         } else if (event.matches(StandardKey.SelectAll)) {
             triggerWebAction(WebEngineView.SelectAll)
             event.accepted = true
+        } else if (parent && (event.key === Qt.Key_Escape || event.key === Qt.Key_Space
+                   || event.key === Qt.Key_Left || event.key === Qt.Key_Right
+                   || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                   || config.keyEventMatches("focus_previous_column", event.key, event.modifiers))) {
+            parent.navigationKeyPressed(event)
         }
     }
 }

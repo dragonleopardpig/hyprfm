@@ -288,6 +288,7 @@ private slots:
                      .entryList({QStringLiteral("*.jpg")}, QDir::Files).isEmpty());
 
         // A provider with an empty in-memory cache still answers from disk.
+        PdfPreviewProvider::clearMemoryCacheForTesting();
         PdfPreviewProvider fresh;
         const QImage second = renderAndWait(fresh, id, QSize(400, 500));
         QCOMPARE(second.size(), first.size());
@@ -329,6 +330,7 @@ private slots:
         }
 
         // Verify disk cache hit on fresh provider for epub.
+        PdfPreviewProvider::clearMemoryCacheForTesting();
         PdfPreviewProvider fresh;
         const QString epubId = QString::fromLatin1(QUrl::toPercentEncoding(epub)) + QStringLiteral("?page=0");
         QVERIFY(!renderAndWait(fresh, epubId, QSize(400, 500)).isNull());
@@ -362,6 +364,17 @@ private slots:
             QVERIFY(renderAndWait(provider, id, QSize(400, 500)).isNull());
         }
         QVERIFY2(timer.elapsed() < 50, qPrintable(QStringLiteral("took %1 ms").arg(timer.elapsed())));
+    }
+
+    void testNegativePageReturnsNullImage()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pdfPath = createPdf(dir.path());
+        const QString id = QString::fromLatin1(QUrl::toPercentEncoding(pdfPath)) + QStringLiteral("?page=-1");
+
+        PdfPreviewProvider provider;
+        QVERIFY(renderAndWait(provider, id, QSize(400, 500)).isNull());
     }
 };
 

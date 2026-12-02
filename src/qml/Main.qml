@@ -53,9 +53,36 @@ ApplicationWindow {
     }
     property Item scratchpadHost: null
     property string scratchpadPane: ""
+    property string scratchpadOriginPane: ""
     property QtObject scratchpadSplitTab: null
+    property bool closingConfirmed: false
     readonly property bool editingScratchpad: !!scratchpadHost && !!scratchpad && scratchpad.activeFocus
-    readonly property bool editingPaneText: editingFolderFilter || editingScratchpad
+    readonly property bool editingPreviewSource: false
+    readonly property bool editingTextOverlay: editingScratchpad || editingPreviewSource
+    readonly property bool editingPaneText: editingFolderFilter || editingScratchpad || editingPreviewSource
+
+    function hasUnsavedScratchpad() {
+        return !!root.scratchpad && (root.scratchpad.hasDraft || root.scratchpad.saving)
+    }
+
+    function hasUnsavedPreviewEdit() {
+        return false
+    }
+
+    function closeTabSafely(index) {
+        if (index < 0 || index >= tabModel.count)
+            return
+        if (root.scratchpadSplitTab && root.scratchpadSplitTab === tabModel.getTab(index))
+            root.closeScratchpad()
+        tabModel.closeTab(index)
+    }
+
+    onClosing: close => {
+        if (!root.closingConfirmed && (root.hasUnsavedScratchpad() || root.hasUnsavedPreviewEdit())) {
+            close.accepted = false
+            root.openDialog(unsavedCloseConfirmDialogLoader)
+        }
+    }
     // Archive being unlocked right now; {path, dest}. dest is empty when the
     // password only feeds the preview (QuickPreview refresh).
     property var passwordDialogContext: null
@@ -84,7 +111,10 @@ ApplicationWindow {
             }
         }
         function onLastTabClosed() {
-            Qt.quit()
+            if (root.hasUnsavedScratchpad() || root.hasUnsavedPreviewEdit())
+                root.close()
+            else
+                Qt.quit()
         }
     }
 
@@ -131,7 +161,7 @@ ApplicationWindow {
                 return
             }
 
-            if (root.scratchpadSplitTab === tabModel.activeTab)
+            if (root.scratchpadSplitTab === tabModel.activeTab || root.scratchpadPane === "secondary")
                 root.closeScratchpad(true)
             if (root.activePane === "secondary")
                 root.activePane = "primary"
@@ -598,11 +628,12 @@ ApplicationWindow {
         return !folder || isComputerPath(folder) || paneIsRecents(pane) || fileOps.isTrashPath(folder) ? "" : folder
     }
 
-    function openScratchpad(pane, host, folder) {
+    function openScratchpad(pane, host, folder, originPane = pane) {
         if (!host || !folder)
             return
         root.activatePaneKeepingFocus(pane)
         root.scratchpadPane = pane
+        root.scratchpadOriginPane = originPane
         root.scratchpadHost = host
         scratchpadLoader.active = true
         root.scratchpad.openIn(folder)
@@ -622,7 +653,7 @@ ApplicationWindow {
 
         if (tab.viewMode === "miller") {
             const preview = root.fileViewForPane(pane)?.millerViewItem
-            root.openScratchpad(pane, preview?.scratchpadHost, folder)
+            root.openScratchpad(pane, preview?.scratchpadHost, folder, pane)
             return
         }
 
@@ -632,7 +663,7 @@ ApplicationWindow {
         }
 
         const otherPane = pane === "primary" ? "secondary" : "primary"
-        root.openScratchpad(otherPane, root.fileViewForPane(otherPane), folder)
+        root.openScratchpad(otherPane, root.fileViewForPane(otherPane), folder, pane)
     }
 
     function closeScratchpad(keepSplit = false) {
@@ -640,6 +671,7 @@ ApplicationWindow {
         const splitTab = root.scratchpadSplitTab
         root.scratchpadHost = null
         root.scratchpadPane = ""
+        root.scratchpadOriginPane = ""
         root.scratchpadSplitTab = null
         if (!keepSplit && splitTab && splitTab.splitViewEnabled) {
             if (splitTab === tabModel.activeTab) {
@@ -859,6 +891,7 @@ ApplicationWindow {
             && !root.searchMode
             && !root.editingFolderFilter
             && !(root.editingScratchpad && root.scratchpadPane === root.activePane)
+            && !root.editingPreviewSource
             && !toolbar.pathEditing
             && !(root.bulkRenameDialog && root.bulkRenameDialog.visible)
             && !(root.remoteConnectDialog && root.remoteConnectDialog.visible)
@@ -868,6 +901,9 @@ ApplicationWindow {
             && sidebarPanel.renamingBookmarkIndex < 0
             && !root.isShown(root.newFolderDialog)
             && !root.isShown(root.newFileDialog)
+            && !root.isShown(root.unlockDeviceDialog)
+            && !root.isShown(drivePropertiesDialogLoader.item)
+            && !root.isShown(root.unsavedCloseConfirmDialog)
             && !root.inlineEditActive()
             && !root.isShown(root.conflictDialog)
             && !root.isShown(root.deleteConfirmDialog)
@@ -926,14 +962,14 @@ ApplicationWindow {
     }
 
     function paneCommandsEnabled() {
-        if (root.editingScratchpad) return false
+        if (root.editingTextOverlay) return false
         const focus = root.activeFocusItem
         if (focus && focus.text !== undefined && focus.readOnly === false) return false
         if (root.terminalFocusPane() !== "") return false
         if (toolbar.pathEditing || sidebarPanel.renamingBookmarkIndex >= 0) return false
         const dialogs = [root.renameDialog, root.bulkRenameDialog, root.newFolderDialog,
             root.newFileDialog, root.settingsPanel, root.shortcutsDialog, root.propertiesDialog,
-            drivePropertiesDialogLoader.item,
+            drivePropertiesDialogLoader.item, root.unlockDeviceDialog, root.unsavedCloseConfirmDialog,
             root.deleteConfirmDialog, root.extensionTrashDialog, root.conflictDialog, root.emptyTrashConfirmDialog,
             root.remoteConnectDialog, root.customActionConfirmDialog, root.terminalPasteConfirmDialog,
             root.runExecutableDialog]
@@ -1251,10 +1287,15 @@ ApplicationWindow {
         }
 
         if (!enable) {
-            if (root.scratchpadSplitTab === tabModel.activeTab)
+            if (root.scratchpadSplitTab === tabModel.activeTab
+                || (root.scratchpadHost && root.scratchpadHost === root.fileViewForPane("secondary")
+                    && root.scratchpadOriginPane === "primary")) {
                 root.activatePaneKeepingFocus("primary")
-            if (root.scratchpadHost && root.scratchpadHost === root.fileViewForPane(root.scratchpadPane))
+            }
+            if (root.scratchpadPane === "secondary"
+                || (root.scratchpadHost && root.scratchpadHost === root.fileViewForPane(root.scratchpadPane))) {
                 root.closeScratchpad(true)
+            }
             const secTerm = root.paneTerminal("secondary")
             if (secTerm && secTerm.open)
                 secTerm.open = false
@@ -2010,6 +2051,7 @@ ApplicationWindow {
                     if (devices)
                         devices.unlock(devicePath, passphrase)
                 }
+                onClosed: root.scheduleActivePaneFocus()
             }
         }
     }
@@ -3730,6 +3772,29 @@ ApplicationWindow {
     }
     readonly property var runExecutableDialog: runExecutableDialogLoader.item
 
+    Loader {
+        id: unsavedCloseConfirmDialogLoader
+        objectName: "unsavedCloseConfirmDialogLoader"
+        anchors.fill: parent
+        z: 9998
+        active: false
+        sourceComponent: Component {
+            ConfirmDialog {
+                objectName: "unsavedCloseConfirmDialog"
+                title: qsTr("Discard unsaved changes?")
+                confirmText: qsTr("Discard & Close")
+                message: root.hasUnsavedScratchpad()
+                    ? qsTr("Your scratchpad has unsaved text or a save in progress. Closing now will discard it.")
+                    : qsTr("The preview editor has unsaved changes. Closing now will discard them.")
+                onAccepted: {
+                    root.closingConfirmed = true
+                    root.close()
+                }
+            }
+        }
+    }
+    readonly property var unsavedCloseConfirmDialog: unsavedCloseConfirmDialogLoader.item
+
     // ── Empty Trash Confirmation Dialog ──────────────────────────────────────
     Loader {
         id: emptyTrashConfirmDialogLoader
@@ -3973,7 +4038,7 @@ ApplicationWindow {
     Shortcut {
         sequence: config.shortcutMap["close_tab"]
         onActivated: {
-            if (tabModel.count > 1) tabModel.closeTab(tabModel.activeIndex)
+            if (tabModel.count > 1) root.closeTabSafely(tabModel.activeIndex)
         }
     }
 
@@ -4012,12 +4077,14 @@ ApplicationWindow {
             required property var modelData
             required property int index
             sequence: modelData.shortcut || ""
+            enabled: !root.editingTextOverlay
             onActivated: root.runCustomContextAction(index)
         }
     }
 
     Shortcut {
         sequence: config.shortcutMap["open_in_new_tab"]
+        enabled: !root.editingTextOverlay
         onActivated: root.openPathInNewTab(root.currentOrSelectedDirectoryPath())
     }
 
@@ -4029,6 +4096,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["open_in_split"]
+        enabled: !root.editingTextOverlay
         // No target (e.g. an unmounted or several drives selected in
         // Computer) means nothing to open, as for open_in_new_tab; an empty
         // path would make openPathInSplitView fall back to the pane itself.
@@ -4041,6 +4109,7 @@ ApplicationWindow {
     // Navigation
     Shortcut {
         sequence: config.shortcutMap["back"]
+        enabled: !root.editingTextOverlay
         onActivated: root.goActivePaneBack()
     }
 
@@ -4052,21 +4121,25 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["forward"]
+        enabled: !root.editingTextOverlay
         onActivated: root.goActivePaneForward()
     }
 
     Shortcut {
         sequence: config.shortcutMap["parent"]
+        enabled: !root.editingTextOverlay
         onActivated: root.goActivePaneUp()
     }
 
     Shortcut {
         sequence: config.shortcutMap["home"]
+        enabled: !root.editingTextOverlay
         onActivated: root.goHome()
     }
 
     Shortcut {
         sequence: config.shortcutMap["refresh"]
+        enabled: !root.editingTextOverlay
         onActivated: {
             if (root.paneIsComputer(activePane)) {
                 const view = root.activeSubView()
@@ -4082,6 +4155,7 @@ ApplicationWindow {
     // Toggle hidden files
     Shortcut {
         sequence: config.shortcutMap["toggle_hidden"]
+        enabled: !root.editingTextOverlay
         onActivated: fsModel.showHidden = !fsModel.showHidden
     }
 
@@ -4111,6 +4185,7 @@ ApplicationWindow {
     // Toggle path bar focus (Ctrl+L-like)
     Shortcut {
         sequence: config.shortcutMap["path_bar"]
+        enabled: !root.editingTextOverlay
         onActivated: toolbar.startEditing()
     }
 
@@ -4223,21 +4298,25 @@ ApplicationWindow {
     // View mode switching
     Shortcut {
         sequence: config.shortcutMap["grid_view"]
+        enabled: !root.editingTextOverlay
         onActivated: { if (tabModel.activeTab) tabModel.activeTab.viewMode = "grid" }
     }
 
     Shortcut {
         sequence: config.shortcutMap["miller_view"]
+        enabled: !root.editingTextOverlay
         onActivated: { if (tabModel.activeTab) tabModel.activeTab.viewMode = "miller" }
     }
 
     Shortcut {
         sequence: config.shortcutMap["compact_view"]
+        enabled: !root.editingTextOverlay
         onActivated: { if (tabModel.activeTab) tabModel.activeTab.viewMode = "compact" }
     }
 
     Shortcut {
         sequence: config.shortcutMap["detailed_view"]
+        enabled: !root.editingTextOverlay
         onActivated: { if (tabModel.activeTab) tabModel.activeTab.viewMode = "detailed" }
     }
 
@@ -4322,18 +4401,19 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["context_menu"]
-        enabled: !root.editingScratchpad
+        enabled: !root.editingPaneText
         onActivated: root.showContextMenuForActiveSelection()
     }
 
     Shortcut {
         sequence: "Menu"
-        enabled: !root.editingScratchpad
+        enabled: !root.editingPaneText
         onActivated: root.showContextMenuForActiveSelection()
     }
 
     Shortcut {
         sequence: config.shortcutMap["open_terminal"]
+        enabled: !root.editingTextOverlay
         onActivated: {
             var path = root.selectedOrCurrentTerminalPath()
             if (root.isLocalPath(path))
@@ -4349,7 +4429,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["properties"]
-        enabled: !root.editingScratchpad
+        enabled: !root.editingPaneText
         onActivated: {
             var path = root.selectedOrCurrentPropertiesPath()
             if (path)
@@ -4359,7 +4439,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["rename"]
-        enabled: !root.editingScratchpad
+        enabled: !root.editingPaneText
         onActivated: {
             var paths = getSelectedPaths()
             root.toggleRenameWorkflow(paths)
@@ -4368,7 +4448,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["new_folder"]
-        enabled: !root.editingScratchpad
+        enabled: !root.editingPaneText
         onActivated: {
             var dest = root.isRecentsView ? "" : panePath(activePane)
             root.toggleNewFolderDialog(dest)
@@ -4377,7 +4457,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: config.shortcutMap["new_file"]
-        enabled: !root.editingScratchpad
+        enabled: !root.editingPaneText
         onActivated: {
             var dest = root.isRecentsView ? "" : panePath(activePane)
             root.toggleNewFileDialog(dest)
@@ -4390,7 +4470,7 @@ ApplicationWindow {
         enabled: !root.editingPaneText
         onActivated: {
             if (root.quickPreview && root.quickPreview.active) {
-                root.quickPreview.active = false
+                root.quickPreview.closePreview()
                 return
             }
             var paths = getSelectedPaths()
@@ -4402,6 +4482,7 @@ ApplicationWindow {
     // Search
     Shortcut {
         sequence: config.shortcutMap["search"]
+        enabled: !root.editingTextOverlay
         onActivated: {
             if (root.searchMode) root.closeSearch()
             else root.openSearch()
@@ -4421,7 +4502,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         enabled: root.searchMode
-                 && !root.editingScratchpad
+                 && !root.editingTextOverlay
                  && !(contextMenuLoader.item && contextMenuLoader.item.visible)
                  && !(sidebarContextMenuLoader.item && sidebarContextMenuLoader.item.visible)
                  && !(root.quickPreview && root.quickPreview.active)
@@ -4431,7 +4512,9 @@ ApplicationWindow {
                  && !root.isShown(root.renameDialog)
                  && !root.isShown(root.newFolderDialog)
                  && !root.isShown(root.newFileDialog)
+                 && !root.isShown(root.unlockDeviceDialog)
                  && !root.isShown(drivePropertiesDialogLoader.item)
+                 && !root.isShown(root.unsavedCloseConfirmDialog)
                  && !root.isShown(root.deleteConfirmDialog)
                  && !root.isShown(root.extensionTrashDialog)
                  && !root.isShown(root.emptyTrashConfirmDialog)
@@ -4846,6 +4929,8 @@ ApplicationWindow {
                 darkMode: root.darkModeActive
                 onDarkModeToggleRequested: root.toggleDarkMode()
                 onCloseRequested: root.close()
+                delegateTabClose: true
+                onCloseTabRequested: index => root.closeTabSafely(index)
                 onMinimizeRequested: root.showMinimized()
                 onMaximizeRequested: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
                 onRestoreTrashRequested: {
@@ -4985,9 +5070,11 @@ ApplicationWindow {
                                 visible: root.splitViewPresented
                                 objectName: "primaryPaneHeader"
                                 onActivated: root.setActivePane("primary")
-                                title: root.paneDisplayName("primary")
+                                title: root.scratchpadHost === primaryFileViewContainer
+                                    ? qsTr("Scratchpad") : root.paneDisplayName("primary")
                                 activePaneHeader: root.activePane === "primary"
-                                viewZoomPercent: primaryFileViewContainer.viewZoomPercent
+                                viewZoomPercent: root.scratchpadHost === primaryFileViewContainer
+                                    ? 0 : primaryFileViewContainer.viewZoomPercent
                             }
 
                             FileViewContainer {
@@ -5105,9 +5192,11 @@ ApplicationWindow {
                                 SplitPaneHeader {
                                     objectName: "secondaryPaneHeader"
                                     onActivated: root.setActivePane("secondary")
-                                    title: root.paneDisplayName("secondary")
+                                    title: root.scratchpadHost === secondaryFileViewContainer
+                                        ? qsTr("Scratchpad") : root.paneDisplayName("secondary")
                                     activePaneHeader: root.activePane === "secondary"
-                                    viewZoomPercent: secondaryFileViewContainer.viewZoomPercent
+                                    viewZoomPercent: root.scratchpadHost === secondaryFileViewContainer
+                                        ? 0 : secondaryFileViewContainer.viewZoomPercent
                                 }
 
                                 FileViewContainer {
@@ -5236,10 +5325,14 @@ ApplicationWindow {
                 scratchpadAvailable: root.scratchpadDirectory(root.activePane) !== ""
                 scratchpadOpen: root.scratchpadHost === quickPreviewItem.scratchpadHost
                 onScratchpadRequested: {
+                    if (root.scratchpadHost === quickPreviewItem.scratchpadHost) {
+                        root.closeScratchpad()
+                        return
+                    }
                     const pane = root.activePane
                     const folder = root.scratchpadDirectory(pane)
                     root.closeScratchpad()
-                    root.openScratchpad(pane, quickPreviewItem.scratchpadHost, folder)
+                    root.openScratchpad(pane, quickPreviewItem.scratchpadHost, folder, pane)
                 }
                 onActiveChanged: {
                     if (!quickPreviewItem.active && root.scratchpadHost === quickPreviewItem.scratchpadHost)
@@ -5277,6 +5370,7 @@ ApplicationWindow {
         anchors.fill: parent
         z: 200
         visible: root.scratchpadHost !== null
+        focus: visible
         active: false
         sourceComponent: ScratchpadEditor {
             onDismissed: root.closeScratchpad()
@@ -5346,6 +5440,8 @@ ApplicationWindow {
                     toast.show(error || qsTr("Could not save the scratchpad"), "error")
                 return
             }
+            if (fileOps.isScratchpadOperation(operationId))
+                return
 
             var waiting = root._operationCallbacks[operationId]
             if (waiting !== undefined) {
@@ -5373,6 +5469,8 @@ ApplicationWindow {
             toast.show(message, "error")
         }
         function onUnlockRequested(devicePath, name) {
+            if (!root.active && !root.isShown(root.unlockDeviceDialog))
+                return
             unlockDeviceDialogLoader.active = true
             root.unlockDeviceDialog.openFor(devicePath, name)
         }
@@ -5380,12 +5478,12 @@ ApplicationWindow {
             var dialog = root.unlockDeviceDialog
             if (dialog && dialog.visible && dialog.devicePath === devicePath)
                 dialog.failed(message)
-            else
+            else if (root.active)
                 toast.show(message, "error")
         }
         function onDeviceUnlocked(devicePath) {
             var dialog = root.unlockDeviceDialog
-            if (dialog && dialog.devicePath === devicePath)
+            if (dialog && dialog.visible && dialog.devicePath === devicePath)
                 dialog.succeeded()
         }
     }

@@ -65,6 +65,7 @@ public:
     Q_INVOKABLE void createFolder(const QString &parentPath, const QString &name);
     Q_INVOKABLE void createFile(const QString &parentPath, const QString &name);
     Q_INVOKABLE int saveScratchpad(const QString &parentPath, const QString &name, const QString &text);
+    Q_INVOKABLE bool isScratchpadOperation(int operationId) const;
     Q_INVOKABLE void openFile(const QString &path);
     Q_INVOKABLE void openInEditor(const QString &path);
     Q_INVOKABLE bool pathExists(const QString &path) const;
@@ -192,6 +193,7 @@ private:
     // an extraction fails without unpacking anything: "Extract Here" targets a
     // directory the user already had.
     QSet<QString> m_ownedExtractionDirs;
+    QSet<int> m_scratchpadOperations;
     void emitAggregatedState();
     ActiveTransfer *findTransfer(int id);
 

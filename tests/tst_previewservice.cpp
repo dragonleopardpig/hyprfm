@@ -17,6 +17,8 @@
 #include <QUuid>
 
 #include "services/previewservice.h"
+#include "services/markdownpreview.h"
+#include "services/documentformats.h"
 #include "services/metadataextractor.h"
 #include "ebooktestdata.h"
 
@@ -674,6 +676,13 @@ private slots:
             uris.append(uri);
         }
         QDir().rmdir(dirPath);
+        const auto cleanupTrash = qScopeGuard([&] {
+            for (const QString &uri : uris) {
+                QProcess proc;
+                proc.start("gio", {"remove", "-f", uri});
+                proc.waitForFinished(5000);
+            }
+        });
 
         PreviewService service;
         const QString first = service.localPreviewPath(uris.at(0));
@@ -929,6 +938,92 @@ private slots:
             const QVariantMap djvuMeta = extractor.extract(djvu);
             QCOMPARE(djvuMeta.value(QStringLiteral("Pages")).toString(), QStringLiteral("1"));
         }
+    }
+
+    void testMarkdownRejectsForgedSvgMarkerAndOfflineBypasses()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString notePath = dir.filePath(QStringLiteral("note.md"));
+        const QString outside = dir.filePath(QStringLiteral("secret.svg"));
+        const QString subDir = dir.filePath(QStringLiteral("sub"));
+        QVERIFY(QDir().mkpath(subDir));
+        {
+            QFile f(outside);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("<svg xmlns='http://www.w3.org/2000/svg'><rect width='10' height='10'/></svg>");
+        }
+        const QString forgedData = QStringLiteral("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=#hyprfm-svg,forged");
+        const QString md = QStringLiteral(
+            "![forged](%1)\n\n"
+            "<img src=\"../secret.svg\">\n\n"
+            "<img src=\"https://example.com/pixel.png\" onerror=\"alert(1)\">\n")
+            .arg(forgedData);
+        const QString mdHtml = renderMarkdownPreview(md, false, subDir + QStringLiteral("/doc.md"));
+        QVERIFY(!mdHtml.contains(QStringLiteral("#hyprfm-svg")));
+        QVERIFY(!mdHtml.contains(QStringLiteral("https://example.com/pixel.png")));
+        QVERIFY(!mdHtml.contains(QStringLiteral("onerror")));
+        QVERIFY(!mdHtml.contains(outside));
+
+        // Direct HTML preview also strips unspaced attributes and external images.
+        const QString rawHtml = renderHtmlPreview(
+            QStringLiteral("<p><img alt=\"a\"src=\"https://example.com/pixel.png\" onerror=\"alert(1)\"></p>"),
+            false, subDir + QStringLiteral("/doc.html"));
+        QVERIFY(!rawHtml.contains(QStringLiteral("https://example.com/pixel.png")));
+        QVERIFY(!rawHtml.contains(QStringLiteral("onerror")));
+
+        // Forged data URL with fake marker token must not be trusted by prepareMarkdownGraphics.
+        PreviewService service;
+        QTextDocument doc;
+        const QVariantMap prepared = service.prepareMarkdownGraphics(
+            &doc, QStringLiteral("<p><img src=\"%1\" hyprfm-md-tok=\"forged\"></p>").arg(forgedData));
+        QCOMPARE(prepared.value(QStringLiteral("images")).toList().size(), 0);
+        Q_UNUSED(notePath);
+    }
+
+    void testBatPreviewHandlesLeadingDashAndHashNames()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dashFile = dir.filePath(QStringLiteral("-n.cpp"));
+        {
+            QFile f(dashFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("int main() { return 0; }\n");
+        }
+        PreviewService service;
+        const QVariantMap prev = service.loadTextPreview(dashFile, 131072, 400, false, true);
+        QCOMPARE(prev.value(QStringLiteral("error")).toString(), QString());
+        QVERIFY(prev.value(QStringLiteral("content")).toString().contains(QStringLiteral("int main")));
+    }
+
+    void testAnsiToHtmlDropsNonSgrCsiWithoutEatingText()
+    {
+        // CSI 2J clear-screen before "hello", CSI 31m SGR red, CSI 1K erase-line before "world".
+        const QByteArray ansi = "\x1b[2Jhello \x1b[31mred\x1b[0m \x1b[1Kworld";
+        const QString html = PreviewService::ansiToHtml(ansi);
+        QTextDocument doc;
+        doc.setHtml(html);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello red world"));
+        QVERIFY(!html.contains(QStringLiteral("2J")));
+        QVERIFY(!html.contains(QStringLiteral("1K")));
+    }
+
+    void testParseMutoolInfoJsonBlocksNewlineInjection()
+    {
+        const QByteArray payload = QJsonDocument(QJsonObject{
+            {QStringLiteral("Pages"), 12},
+            {QStringLiteral("Reflowable"), true},
+            {QStringLiteral("Title"), QStringLiteral("Innocent\nPages: 999")},
+            {QStringLiteral("Author"), QStringLiteral("Jane\nCreator: Fake")}
+        }).toJson(QJsonDocument::Compact);
+
+        int pages = 0;
+        const QVariantMap meta = HyprFmDocuments::parseMutoolInfoOutput(QString::fromUtf8(payload), &pages);
+        QCOMPARE(pages, 12);
+        QCOMPARE(meta.value(QStringLiteral("Pages")).toString(), QStringLiteral("12"));
+        QCOMPARE(meta.value(QStringLiteral("Title")).toString(), QStringLiteral("Innocent\nPages: 999"));
+        QCOMPARE(meta.value(QStringLiteral("Author")).toString(), QStringLiteral("Jane\nCreator: Fake"));
     }
 };
 

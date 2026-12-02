@@ -180,6 +180,7 @@ FocusScope {
     }
     function focusNextColumn() {
         if (parentColumn.activeFocus) { root.ensureCurrentColumnFocus(); return }
+        if (root.scratchpadOpen) { previewColumn.forceActiveFocus(); return }
         if (previewColumn.previewFilePath !== "") previewColumn.forceActiveFocus()
     }
 
@@ -345,6 +346,9 @@ FocusScope {
             Keys.onRightPressed: (event) => {
                 root.ensureCurrentColumnFocus()
                 event.accepted = true
+            }
+            Keys.onEscapePressed: (event) => {
+                root.filterKeyPressed(event)
             }
 
             delegate: Item {
@@ -1238,6 +1242,7 @@ FocusScope {
 
             PreviewLoader {
                 id: previewLoader
+                active: root.visible
                 path: previewColumn.isRemoteUri ? "" : previewColumn.previewFilePath
                 kind: previewColumn.previewKind
                 onPdfPageCountChanged: {
@@ -1326,7 +1331,7 @@ FocusScope {
             // path this view was loaded from and draws a broken-image glyph
             // for every one. Segments are encoded so spaces and '#' survive.
             readonly property url documentBaseUrl: {
-                if (!previewColumn.isRichDocument || previewColumn.previewFilePath === "")
+                if (!previewColumn.isRichDocument || previewColumn.previewFilePath === "" || previewColumn.isTrashUri)
                     return ""
                 var path = previewColumn.previewFilePath
                 var dir = path.substring(0, path.lastIndexOf("/"))
@@ -1378,6 +1383,10 @@ FocusScope {
             function handlePreviewKey(event) {
                 if ((event.modifiers & ~Qt.KeypadModifier) !== 0)
                     return
+                if (event.key === Qt.Key_Escape) {
+                    root.filterKeyPressed(event)
+                    return
+                }
                 if (event.key === Qt.Key_Left) {
                     root.focusPreviousColumn()
                 } else if (!isPaginatedDoc) {
@@ -1464,6 +1473,7 @@ FocusScope {
                     objectName: "millerPreviewZoom"
                     width: parent.width
                     scope: previewColumn
+                    wheelScope: previewArea
                     sourceAvailable: previewColumn.sourceAvailable
                     showingSource: previewColumn.showingSource
                     onSourceToggled: previewLoader.toggleSource()
@@ -1473,7 +1483,7 @@ FocusScope {
                         : previewColumn.isArchive ? archivePreviewList
                         : previewColumn.isFont ? millerFontFlick : scrollTarget
                     pageWheel: previewColumn.isPaginatedDoc ? previewColumn.handlePdfWheel : null
-                    available: root.visible && !previewColumn.previewIsDir
+                    available: root.visible && !root.scratchpadOpen && !previewColumn.previewIsDir
                         && (previewColumn.isImage || previewColumn.isPaginatedDoc || previewColumn.isText)
                     onInteracted: root.interactionStarted()
                 }
@@ -1785,10 +1795,19 @@ FocusScope {
                         id: htmlPreview
                         anchors.fill: parent
                         anchors.margins: 6
-                        html: !previewColumn.showingSource && previewColumn.textPreview.htmlDocument
+                        html: root.visible && !previewColumn.showingSource && previewColumn.textPreview.htmlDocument
                             ? previewColumn.textPreview.content : ""
                         baseUrl: previewColumn.documentBaseUrl
                         zoom: zoomControls.factor
+                        onNavigationKeyPressed: event => {
+                            if (event.key === Qt.Key_Left
+                                || config.keyEventMatches("focus_previous_column", event.key, event.modifiers)) {
+                                root.ensureCurrentColumnFocus()
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_Escape) {
+                                root.filterKeyPressed(event)
+                            }
+                        }
                     }
 
                     // Text preview
@@ -1848,7 +1867,7 @@ FocusScope {
                                 ? previewColumn.textPreview.error
                                 : (previewColumn.textPreview.isBinary
                                     ? "This file looks binary and cannot be previewed as text."
-                                    : (previewColumn.textPreview.usesBat && previewColumn.textPreview.html !== ""
+                                    : (previewColumn.textPreview.usesBat && previewColumn.textPreview.html !== "" && !htmlPreview.ready
                                         ? (previewColumn.isRichDocument
                                             ? markdownGraphics.preparedHtml
                                             : previewColumn.textPreview.html)
@@ -1863,7 +1882,7 @@ FocusScope {
                             MarkdownGraphics {
                                 id: markdownGraphics
                                 editor: textArea
-                                html: previewColumn.isRichDocument ? previewColumn.textPreview.html : ""
+                                html: previewColumn.isRichDocument && !htmlPreview.ready ? previewColumn.textPreview.html : ""
                                 zoom: zoomControls.factor
                                 availableWidth: textPreviewFlick.markdownWidth - 24
                             }

@@ -4,6 +4,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QRegularExpression>
@@ -138,6 +140,10 @@ inline bool looksLikeDocument(const QString &path, DocumentBackend backend)
     if (backend == DocumentBackend::None)
         return false;
 
+    const QFileInfo info(path);
+    if (!info.isFile())
+        return false;
+
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return false;
@@ -169,13 +175,22 @@ inline bool looksLikeDocument(const QString &path, DocumentBackend backend)
     if (ext == QLatin1String("fb2"))
         return head.contains("<FictionBook") || head.contains("<fictionbook") || head.contains("<?xml");
 
-    return true;
+    if (ext == QLatin1String("cbt"))
+        return head.size() >= 262 && head.mid(257, 5) == "ustar";
+
+    // Extensionless (MIME-detected) MuPdf files: check any supported signature.
+    const bool isZip = head.startsWith("PK\x03\x04") || head.startsWith("PK\x05\x06");
+    const bool isMobi = head.size() >= 68
+        && (head.mid(60, 8) == "BOOKMOBI" || head.mid(60, 8) == "TEXtREAd");
+    const bool isXml = head.contains("<FictionBook") || head.contains("<fictionbook") || head.contains("<?xml");
+    const bool isTar = head.size() >= 262 && head.mid(257, 5) == "ustar";
+    return isZip || isMobi || isXml || isTar;
 }
 
 inline QString ensureMutoolInfoScript()
 {
-    static QMutex mutex;
-    QMutexLocker locker(&mutex);
+    static auto *mutex = new QMutex;
+    QMutexLocker locker(mutex);
 
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
         + QStringLiteral("/hyprfm");
@@ -188,25 +203,32 @@ inline QString ensureMutoolInfoScript()
         + QByteArray::number(kEbookFontSize) + QByteArrayLiteral(
         ");\n"
         "var n = doc.countPages();\n"
-        "print(\"Pages: \" + n);\n"
-        "print(\"Reflowable: \" + (doc.isReflowable() ? \"1\" : \"0\"));\n"
-        "print(\"Format: \" + (doc.getMetaData(\"format\") || \"\"));\n"
-        "print(\"Title: \" + (doc.getMetaData(\"info:Title\") || \"\"));\n"
-        "print(\"Author: \" + (doc.getMetaData(\"info:Author\") || \"\"));\n"
-        "print(\"Subject: \" + (doc.getMetaData(\"info:Subject\") || \"\"));\n"
-        "print(\"Creator: \" + (doc.getMetaData(\"info:Creator\") || \"\"));\n"
-        "print(\"Producer: \" + (doc.getMetaData(\"info:Producer\") || \"\"));\n"
+        "var pageSize = \"\";\n"
         "if (n > 0) {\n"
         "    var b = doc.loadPage(0).getBounds();\n"
-        "    print(\"Page size: \" + (b[2] - b[0]) + \" x \" + (b[3] - b[1]) + \" pts\");\n"
-        "}\n");
+        "    pageSize = (b[2] - b[0]) + \" x \" + (b[3] - b[1]) + \" pts\";\n"
+        "}\n"
+        "print(JSON.stringify({\n"
+        "    Pages: n,\n"
+        "    Reflowable: doc.isReflowable(),\n"
+        "    Format: doc.getMetaData(\"format\") || \"\",\n"
+        "    Title: doc.getMetaData(\"info:Title\") || \"\",\n"
+        "    Author: doc.getMetaData(\"info:Author\") || \"\",\n"
+        "    Subject: doc.getMetaData(\"info:Subject\") || \"\",\n"
+        "    Creator: doc.getMetaData(\"info:Creator\") || \"\",\n"
+        "    Producer: doc.getMetaData(\"info:Producer\") || \"\",\n"
+        "    \"Page size\": pageSize\n"
+        "}));\n");
 
     QFile existing(scriptPath);
-    if (existing.open(QIODevice::ReadOnly) && existing.readAll() == script)
+    if (existing.open(QIODevice::ReadOnly) && existing.readAll() == script) {
+        QFile::setPermissions(dir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         return scriptPath;
+    }
 
     if (!QDir().mkpath(dir))
         return {};
+    QFile::setPermissions(dir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     QSaveFile saver(scriptPath);
     if (!saver.open(QIODevice::WriteOnly))
         return {};
@@ -221,15 +243,34 @@ inline QVariantMap parseMutoolInfoOutput(const QString &stdoutText, int *pageCou
         *pageCountOut = 0;
 
     QHash<QString, QString> kv;
-    for (const QString &line : stdoutText.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
-        const qsizetype colon = line.indexOf(QLatin1Char(':'));
-        if (colon < 0)
-            continue;
-        kv.insert(line.left(colon).trimmed(), line.mid(colon + 1).trimmed());
+    int jsonPages = 0;
+    bool haveJson = false;
+    bool jsonReflowable = true;
+
+    const QString trimmed = stdoutText.trimmed();
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8());
+    if (doc.isObject()) {
+        haveJson = true;
+        const QJsonObject obj = doc.object();
+        jsonPages = obj.value(QStringLiteral("Pages")).toInt(0);
+        jsonReflowable = obj.value(QStringLiteral("Reflowable")).toBool(true);
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            if (it.value().isString())
+                kv.insert(it.key(), it.value().toString().trimmed());
+        }
+    } else {
+        for (const QString &line : stdoutText.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+            const qsizetype colon = line.indexOf(QLatin1Char(':'));
+            if (colon < 0)
+                continue;
+            const QString k = line.left(colon).trimmed();
+            if (!kv.contains(k))
+                kv.insert(k, line.mid(colon + 1).trimmed());
+        }
     }
 
-    bool ok = false;
-    const int pages = kv.value(QStringLiteral("Pages")).toInt(&ok);
+    bool ok = haveJson;
+    const int pages = haveJson ? jsonPages : kv.value(QStringLiteral("Pages")).toInt(&ok);
     if (pageCountOut && ok && pages > 0)
         *pageCountOut = pages;
 
@@ -249,10 +290,11 @@ inline QVariantMap parseMutoolInfoOutput(const QString &stdoutText, int *pageCou
     if (ok && pages > 0)
         meta[QStringLiteral("Pages")] = QString::number(pages);
 
-    if (kv.value(QStringLiteral("Reflowable")) == QLatin1String("0")) {
-        static const QRegularExpression sizeRe(
+    const bool reflowable = haveJson ? jsonReflowable : (kv.value(QStringLiteral("Reflowable")) != QLatin1String("0"));
+    if (!reflowable) {
+        static const auto *sizeRe = new QRegularExpression(
             QStringLiteral(R"(([0-9.]+)\s*x\s*([0-9.]+)\s*pts)"));
-        const auto m = sizeRe.match(kv.value(QStringLiteral("Page size")));
+        const auto m = sizeRe->match(kv.value(QStringLiteral("Page size")));
         if (m.hasMatch()) {
             const double w = m.captured(1).toDouble() * 25.4 / 72.0;
             const double h = m.captured(2).toDouble() * 25.4 / 72.0;

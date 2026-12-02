@@ -1,8 +1,11 @@
 #include "markdownpreview.h"
 
 #include <QBuffer>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
@@ -26,14 +29,55 @@
 #include <jkqtmathtext/jkqtmathtext.h>
 #endif
 
+const QString &markdownSvgMarkerToken()
+{
+    static const QString *token = new QString(QUuid::createUuid().toString(QUuid::Id128));
+    return *token;
+}
+
+namespace {
+
+#ifdef HYPRFM_MARKDOWN_MATH
+QMutex &mathFontMutex()
+{
+    static auto *mutex = new QMutex;
+    return *mutex;
+}
+
+const QSet<QString> &cachedFontFamilies()
+{
+    static auto *families = []() {
+        const QStringList list = QFontDatabase::families();
+        return new QSet<QString>(list.cbegin(), list.cend());
+    }();
+    return *families;
+}
+#endif
+
+} // namespace
+
+void warmMarkdownMathFonts()
+{
+#ifdef HYPRFM_MARKDOWN_MATH
+    QMutexLocker locker(&mathFontMutex());
+    static bool warmed = false;
+    if (warmed)
+        return;
+    warmed = true;
+    JKQTMathText math;
+    math.useXITS();
+    Q_UNUSED(cachedFontFamilies());
+#endif
+}
+
 namespace {
 
 QString md4cHtml(const QString &markdown)
 {
-    static const QString md2html = QStandardPaths::findExecutable(QStringLiteral("md2html"));
-    if (!md2html.isEmpty()) {
+    static const auto *md2html = new QString(QStandardPaths::findExecutable(QStringLiteral("md2html")));
+    if (!md2html->isEmpty()) {
         QProcess proc;
-        proc.start(md2html, {QStringLiteral("--github")});
+        proc.start(*md2html, {QStringLiteral("--github")});
         if (proc.waitForStarted(2000)) {
             proc.write(markdown.toUtf8());
             proc.closeWriteChannel();
@@ -43,7 +87,7 @@ QString md4cHtml(const QString &markdown)
             }
             if (proc.state() != QProcess::NotRunning) {
                 proc.kill();
-                proc.waitForFinished();
+                proc.waitForFinished(1000);
             }
         }
     }
@@ -64,9 +108,9 @@ QString unescapeCode(QString code)
 
 QString svgDataUrl(const QByteArray &svg, const QSize &size, qreal xHeight = 0, qreal descent = 0)
 {
-    return QStringLiteral("data:image/svg+xml;base64,%1#hyprfm-svg,%2,%3,%4,%5")
+    return QStringLiteral("data:image/svg+xml;base64,%1#hyprfm-svg,%2,%3,%4,%5,%6")
         .arg(QString::fromLatin1(svg.toBase64())).arg(size.width()).arg(size.height())
-        .arg(xHeight).arg(descent);
+        .arg(xHeight).arg(descent).arg(markdownSvgMarkerToken());
 }
 
 QString imageTag(const QString &source, const QString &description)
@@ -81,7 +125,7 @@ QString diagramUrl(const QString &source)
 
     // Permit self-contained SVG geometry. Qt's SVG loader also understands
     // embedded images and references, which a Markdown preview must not load.
-    static const QSet<QString> elements{
+    static const auto *elements = new QSet<QString>{
         QStringLiteral("svg"), QStringLiteral("title"), QStringLiteral("desc"),
         QStringLiteral("defs"), QStringLiteral("g"), QStringLiteral("path"),
         QStringLiteral("rect"), QStringLiteral("circle"), QStringLiteral("ellipse"),
@@ -91,8 +135,8 @@ QString diagramUrl(const QString &source)
         QStringLiteral("linearGradient"), QStringLiteral("radialGradient"), QStringLiteral("stop"),
         QStringLiteral("marker"), QStringLiteral("pattern")
     };
-    static const QRegularExpression externalUrl(
-        QStringLiteral(R"(url\s*\(\s*['"]?\s*[^#'"\s])"),
+    static const auto *externalUrl = new QRegularExpression(
+        QStringLiteral(R"(url\s*\(\s*['"]?\s*[^#'"\s]|\\|/\*)"),
         QRegularExpression::CaseInsensitiveOption);
     QXmlStreamReader xml(source.trimmed());
     while (!xml.atEnd()) {
@@ -101,11 +145,13 @@ QString diagramUrl(const QString &source)
             return {};
         if (!xml.isStartElement())
             continue;
-        if (!elements.contains(xml.name().toString()))
+        if (!elements->contains(xml.name().toString()))
             return {};
         for (const auto &attribute : xml.attributes()) {
-            if ((attribute.name() == QLatin1String("href") && !attribute.value().startsWith(u'#'))
-                || externalUrl.matchView(attribute.value()).hasMatch()) {
+            const auto attrName = attribute.name();
+            if (((attrName == QLatin1String("href") || attrName == QLatin1String("xlink:href"))
+                 && !attribute.value().startsWith(u'#'))
+                || externalUrl->matchView(attribute.value()).hasMatch()) {
                 return {};
             }
         }
@@ -136,11 +182,14 @@ QString equationImage(const Equation &equation, bool lightTheme)
         return {};
 
     JKQTMathText math;
-    math.useXITS();
+    {
+        QMutexLocker locker(&mathFontMutex());
+        math.useXITS();
+    }
     // Match Sioyek's note typography. The 10 pt optical master has genuine
     // italic letterforms. The math face supplies operators and symbols.
     const auto encoding = JKQTMathTextFontEncoding::MTFEUnicode;
-    static const auto families = QFontDatabase::families();
+    const QSet<QString> &families = cachedFontFamilies();
     const QString latinMath = QStringLiteral("Latin Modern Math");
     if (families.contains(latinMath)) {
         math.setFontRomanAndMath(latinMath, encoding);
@@ -335,9 +384,8 @@ private:
 
 // QTextEdit can request images and external stylesheets. Admit local and
 // inline images and keep the rest of the document usable offline.
-QString attributeValue(const QRegularExpressionMatch &match)
+QString decodeHtmlEntities(QString value)
 {
-    QString value = match.captured(match.lastCapturedIndex());
     if (!value.contains(u'&'))
         return value.trimmed();
     value.replace(u'<', QStringLiteral("&lt;"));
@@ -345,81 +393,362 @@ QString attributeValue(const QRegularExpressionMatch &match)
     return QTextDocumentFragment::fromHtml(value).toPlainText().trimmed();
 }
 
-QString offlineHtml(const QString &html)
+bool containsUnsafeCss(const QString &css)
 {
-    constexpr auto insensitive = QRegularExpression::CaseInsensitiveOption;
-    static const QRegularExpression tokens(QStringLiteral(
-        R"re(<!--.*?-->|<(script|iframe|object|audio|video)\b[^>]*>.*?(?:</\1\s*>|$))re"
-        R"re(|<style\b[^>]*>(.*?)(?:</style\s*>|$)|<(?:"[^"]*"|'[^']*'|[^'">])*>)re"),
-        insensitive | QRegularExpression::DotMatchesEverythingOption);
-    static const QRegularExpression externalTag(
-        QStringLiteral(R"(<\s*(?:link|base|embed)\b)"), insensitive);
-    static const QRegularExpression unsafeCss(
-        QStringLiteral(R"(url\s*\(|@import|\\|/\*)"), insensitive);
-    static const QRegularExpression imageTag(
-        QStringLiteral(R"(^<img\b)"), insensitive);
-    static const QRegularExpression attribute(QStringLiteral(
-        R"re(\s+([^\s=/'"<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?)re"));
+    static const auto *unsafeCss = new QRegularExpression(
+        QStringLiteral(R"(url\s*\(|@import|\\|/\*)"),
+        QRegularExpression::CaseInsensitiveOption);
+    return unsafeCss->match(css).hasMatch();
+}
 
+bool isTagNameChar(QChar ch)
+{
+    const ushort u = ch.unicode();
+    return (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z')
+        || (u >= '0' && u <= '9') || u == '-' || u == '_' || u == ':';
+}
+
+bool isAttrNameChar(QChar ch)
+{
+    return !ch.isSpace() && ch != u'=' && ch != u'/' && ch != u'>'
+        && ch != u'<' && ch != u'"' && ch != u'\'';
+}
+
+bool isBlockedRawTag(const QString &lowerName)
+{
+    return lowerName == QLatin1String("script")
+        || lowerName == QLatin1String("iframe")
+        || lowerName == QLatin1String("object")
+        || lowerName == QLatin1String("audio")
+        || lowerName == QLatin1String("video")
+        || lowerName == QLatin1String("noscript");
+}
+
+bool isBlockedStandaloneTag(const QString &lowerName)
+{
+    return lowerName == QLatin1String("link")
+        || lowerName == QLatin1String("base")
+        || lowerName == QLatin1String("embed")
+        || lowerName == QLatin1String("meta")
+        || lowerName == QLatin1String("form")
+        || lowerName == QLatin1String("applet");
+}
+
+bool isBlockedAttr(const QString &lowerKey)
+{
+    return lowerKey == QLatin1String("background")
+        || lowerKey == QLatin1String("srcset")
+        || lowerKey == QLatin1String("poster")
+        || lowerKey == QLatin1String("cite")
+        || lowerKey == QLatin1String("action")
+        || lowerKey == QLatin1String("formaction")
+        || lowerKey.startsWith(QLatin1String("on"));
+}
+
+QString resolveAllowedImgSrc(const QString &rawValue, const QString &docPath, bool *dropImage)
+{
+    *dropImage = false;
+    const QString value = decodeHtmlEntities(rawValue);
+    if (value.isEmpty())
+        return {};
+
+    // Allow trusted SVG diagrams/equations generated by MarkdownGraphics (must carry process nonce).
+    if (value.startsWith(QLatin1String("data:image/svg+xml"), Qt::CaseInsensitive)) {
+        const QString marker = QStringLiteral("#hyprfm-svg,");
+        const qsizetype idx = value.lastIndexOf(marker);
+        if (idx > 0) {
+            const qsizetype lastComma = value.lastIndexOf(u',');
+            if (lastComma > idx && QStringView(value).mid(lastComma + 1) == markdownSvgMarkerToken())
+                return value;
+        }
+        *dropImage = true;
+        return {};
+    }
+
+    if (value.startsWith(QLatin1String("data:image/"), Qt::CaseInsensitive))
+        return value;
+
+    const QUrl url(value);
+    const bool relative = url.scheme().isEmpty() && url.authority().isEmpty()
+        && !value.startsWith(QLatin1String("//"));
+    const bool localFileUrl = url.isLocalFile() && url.host().isEmpty();
+    if (!relative && !localFileUrl) {
+        *dropImage = true;
+        return {};
+    }
+
+    if (docPath.isEmpty() || docPath.startsWith(QLatin1String("trash://"), Qt::CaseInsensitive)) {
+        // Virtual/trash documents cannot resolve local relative or file:// paths safely.
+        *dropImage = true;
+        return {};
+    }
+
+    const QFileInfo docInfo(docPath);
+    const QString baseDir = QDir::cleanPath(docInfo.absolutePath());
+    if (baseDir.isEmpty()) {
+        *dropImage = true;
+        return {};
+    }
+
+    QString targetPath;
+    if (localFileUrl) {
+        targetPath = QDir::cleanPath(url.toLocalFile());
+    } else {
+        const QString relPath = url.path();
+        if (relPath.isEmpty() || relPath.startsWith(u'/')) {
+            *dropImage = true;
+            return {};
+        }
+        targetPath = QDir::cleanPath(baseDir + u'/' + relPath);
+    }
+
+    const QString basePrefix = baseDir == QLatin1String("/") ? baseDir : (baseDir + u'/');
+    if (targetPath != baseDir && !targetPath.startsWith(basePrefix)) {
+        *dropImage = true;
+        return {};
+    }
+
+    const QFileInfo targetInfo(targetPath);
+    if (targetInfo.exists() || targetInfo.isSymLink()) {
+        const QString canonBase = QFileInfo(baseDir).canonicalFilePath();
+        const QString canonTarget = targetInfo.canonicalFilePath();
+        if (canonBase.isEmpty() || canonTarget.isEmpty()) {
+            *dropImage = true;
+            return {};
+        }
+        const QString canonPrefix = canonBase == QLatin1String("/") ? canonBase : (canonBase + u'/');
+        if (!canonTarget.startsWith(canonPrefix) || !QFileInfo(canonTarget).isFile()) {
+            *dropImage = true;
+            return {};
+        }
+        if (canonTarget.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
+            if (targetInfo.size() > 128 * 1024) {
+                *dropImage = true;
+                return {};
+            }
+            QFile file(canonTarget);
+            if (!file.open(QIODevice::ReadOnly)) {
+                *dropImage = true;
+                return {};
+            }
+            const QString sanitized = diagramUrl(QString::fromUtf8(file.read(128 * 1024 + 1)));
+            if (sanitized.isEmpty()) {
+                *dropImage = true;
+                return {};
+            }
+            return sanitized;
+        }
+    }
+
+    return value;
+}
+
+QString offlineHtml(const QString &html, const QString &docPath)
+{
     QString clean;
-    qsizetype offset = 0;
-    auto matches = tokens.globalMatch(html);
-    while (matches.hasNext()) {
-        const auto match = matches.next();
-        clean += QStringView(html).mid(offset, match.capturedStart() - offset);
-        offset = match.capturedEnd();
-        QString tag = match.captured();
-        if (match.hasCaptured(1) || externalTag.match(tag).hasMatch())
-            continue;
-        if (match.hasCaptured(2) && unsafeCss.match(match.captured(2)).hasMatch())
-            continue;
-        if (tag.startsWith(QLatin1String("<!--"))) {
-            clean += tag;
+    clean.reserve(html.size());
+
+    const qsizetype n = html.size();
+    qsizetype i = 0;
+    while (i < n) {
+        const qsizetype lt = html.indexOf(u'<', i);
+        if (lt < 0) {
+            clean += QStringView(html).mid(i);
+            break;
+        }
+        clean += QStringView(html).mid(i, lt - i);
+
+        // Comment: <!-- ... -->
+        if (lt + 3 < n && html.mid(lt, 4) == QLatin1String("<!--")) {
+            const qsizetype endComment = html.indexOf(QLatin1String("-->"), lt + 4);
+            if (endComment < 0) {
+                i = n;
+                break;
+            }
+            clean += QStringView(html).mid(lt, endComment + 3 - lt);
+            i = endComment + 3;
             continue;
         }
 
-        if (match.hasCaptured(2) || tag.startsWith(QLatin1String("</"))) {
-            clean += tag;
-            continue;
-        }
-        const bool isImage = imageTag.match(tag).hasMatch();
-        bool imageAllowed = false;
-        QString safeTag;
-        qsizetype attrOffset = 0;
-        auto attrs = attribute.globalMatch(tag);
-        while (attrs.hasNext()) {
-            const auto attr = attrs.next();
-            safeTag += QStringView(tag).mid(attrOffset, attr.capturedStart() - attrOffset);
-            attrOffset = attr.capturedEnd();
-            const QString key = attr.captured(1).toLower();
-            if (key == QLatin1String("background"))
-                continue;
-            const bool hasValue = attr.lastCapturedIndex() > 1;
-            if (key == QLatin1String("style") && hasValue
-                && unsafeCss.match(attributeValue(attr)).hasMatch()) {
+        // Closing tag: </name ...>
+        if (lt + 1 < n && html.at(lt + 1) == u'/') {
+            qsizetype p = lt + 2;
+            while (p < n && html.at(p).isSpace())
+                ++p;
+            const qsizetype nameStart = p;
+            while (p < n && isTagNameChar(html.at(p)))
+                ++p;
+            if (p == nameStart) {
+                clean += QStringLiteral("&lt;");
+                i = lt + 1;
                 continue;
             }
-            if (isImage && key == QLatin1String("src")) {
-                if (imageAllowed || !hasValue)
-                    continue;
-                const QString value = attributeValue(attr);
-                const QUrl url(value);
-                const bool relative = url.scheme().isEmpty() && url.authority().isEmpty()
-                    && !value.startsWith(QLatin1String("//"));
-                const bool local = url.isLocalFile() && url.host().isEmpty();
-                if (!value.isEmpty() && (relative || local
-                    || value.startsWith(QLatin1String("data:image/"), Qt::CaseInsensitive))) {
-                    safeTag += QStringLiteral(" src=\"%1\"").arg(value.toHtmlEscaped());
-                    imageAllowed = true;
+            const QString name = html.mid(nameStart, p - nameStart);
+            const qsizetype gt = html.indexOf(u'>', p);
+            if (gt < 0) {
+                i = n;
+                break;
+            }
+            const QString lower = name.toLower();
+            if (!isBlockedRawTag(lower) && !isBlockedStandaloneTag(lower) && lower != QLatin1String("style"))
+                clean += QStringLiteral("</") + name + u'>';
+            i = gt + 1;
+            continue;
+        }
+
+        // Opening tag: <name ...>
+        qsizetype p = lt + 1;
+        if (p >= n || !isTagNameChar(html.at(p))) {
+            clean += QStringLiteral("&lt;");
+            i = lt + 1;
+            continue;
+        }
+        const qsizetype nameStart = p;
+        while (p < n && isTagNameChar(html.at(p)))
+            ++p;
+        const QString tagName = html.mid(nameStart, p - nameStart);
+        const QString lowerTag = tagName.toLower();
+
+        struct ParsedAttr {
+            QString name;
+            QString lowerName;
+            bool hasValue = false;
+            QString value;
+        };
+        QList<ParsedAttr> parsedAttrs;
+        bool selfClosing = false;
+
+        while (p < n) {
+            while (p < n && (html.at(p).isSpace() || html.at(p) == u'/')) {
+                if (html.at(p) == u'/')
+                    selfClosing = true;
+                ++p;
+            }
+            if (p >= n || html.at(p) == u'>')
+                break;
+            if (!isAttrNameChar(html.at(p))) {
+                ++p;
+                continue;
+            }
+            selfClosing = false;
+            const qsizetype attrStart = p;
+            while (p < n && isAttrNameChar(html.at(p)))
+                ++p;
+            const QString attrName = html.mid(attrStart, p - attrStart);
+            const QString lowerAttr = attrName.toLower();
+            while (p < n && html.at(p).isSpace())
+                ++p;
+            bool hasValue = false;
+            QString attrValue;
+            if (p < n && html.at(p) == u'=') {
+                hasValue = true;
+                ++p;
+                while (p < n && html.at(p).isSpace())
+                    ++p;
+                if (p < n && (html.at(p) == u'"' || html.at(p) == u'\'')) {
+                    const QChar quote = html.at(p++);
+                    const qsizetype valStart = p;
+                    while (p < n && html.at(p) != quote)
+                        ++p;
+                    attrValue = html.mid(valStart, p - valStart);
+                    if (p < n && html.at(p) == quote)
+                        ++p;
+                } else {
+                    const qsizetype valStart = p;
+                    while (p < n && !html.at(p).isSpace() && html.at(p) != u'>')
+                        ++p;
+                    attrValue = html.mid(valStart, p - valStart);
+                }
+            }
+            parsedAttrs.append({attrName, lowerAttr, hasValue, attrValue});
+        }
+
+        if (p < n && html.at(p) == u'>')
+            ++p;
+
+        if (isBlockedRawTag(lowerTag)) {
+            const QRegularExpression closeRe(
+                QStringLiteral(R"(</%1\s*>)").arg(QRegularExpression::escape(lowerTag)),
+                QRegularExpression::CaseInsensitiveOption);
+            const auto closeMatch = closeRe.match(html, p);
+            i = closeMatch.hasMatch() ? closeMatch.capturedEnd() : n;
+            continue;
+        }
+
+        if (lowerTag == QLatin1String("style")) {
+            static const auto *styleCloseRe = new QRegularExpression(
+                QStringLiteral(R"(</style\s*>)"),
+                QRegularExpression::CaseInsensitiveOption);
+            const auto closeMatch = styleCloseRe->match(html, p);
+            const qsizetype bodyEnd = closeMatch.hasMatch() ? closeMatch.capturedStart() : n;
+            const QString styleBody = html.mid(p, bodyEnd - p);
+            if (!containsUnsafeCss(styleBody)) {
+                clean += QStringLiteral("<style>") + styleBody + QStringLiteral("</style>");
+            }
+            i = closeMatch.hasMatch() ? closeMatch.capturedEnd() : n;
+            continue;
+        }
+
+        if (isBlockedStandaloneTag(lowerTag)) {
+            i = p;
+            continue;
+        }
+
+        const bool isImg = lowerTag == QLatin1String("img");
+        bool imageAllowed = false;
+        bool dropImage = false;
+        QString rebuilt = u'<' + tagName;
+
+        for (const ParsedAttr &attr : std::as_const(parsedAttrs)) {
+            if (isBlockedAttr(attr.lowerName))
+                continue;
+            if (attr.lowerName == QLatin1String("style")) {
+                if (attr.hasValue) {
+                    const QString decoded = decodeHtmlEntities(attr.value);
+                    if (!containsUnsafeCss(decoded))
+                        rebuilt += QStringLiteral(" style=\"") + decoded.toHtmlEscaped() + u'"';
                 }
                 continue;
             }
-            safeTag += attr.captured();
+            if (isImg && attr.lowerName == QLatin1String("src")) {
+                if (imageAllowed || !attr.hasValue)
+                    continue;
+                bool shouldDrop = false;
+                const QString allowed = resolveAllowedImgSrc(attr.value, docPath, &shouldDrop);
+                if (!allowed.isEmpty()) {
+                    rebuilt += QStringLiteral(" src=\"") + allowed.toHtmlEscaped() + u'"';
+                    imageAllowed = true;
+                } else if (shouldDrop) {
+                    dropImage = true;
+                }
+                continue;
+            }
+            if (attr.hasValue)
+                rebuilt += u' ' + attr.name + QStringLiteral("=\"") + decodeHtmlEntities(attr.value).toHtmlEscaped() + u'"';
+            else
+                rebuilt += u' ' + attr.name;
         }
-        if (!isImage || imageAllowed)
-            clean += safeTag + QStringView(tag).mid(attrOffset);
+
+        if (selfClosing)
+            rebuilt += QStringLiteral(" /");
+        rebuilt += u'>';
+
+        if (!isImg || (imageAllowed && !dropImage))
+            clean += rebuilt;
+        i = p;
     }
-    return clean + QStringView(html).mid(offset);
+
+    return clean;
+}
+
+QString stripRawHtmlBlocks(const QString &html)
+{
+    static const auto *rawBlocks = new QRegularExpression(
+        QStringLiteral(R"re(<(script|iframe|object|audio|video|noscript)\b[^>]*>.*?(?:</\1\s*>|$))re"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    QString out = html;
+    out.remove(*rawBlocks);
+    return out;
 }
 
 QString normalizePreviewHtml(QString html, const QString &path)
@@ -429,44 +758,14 @@ QString normalizePreviewHtml(QString html, const QString &path)
 
     // Qt rich text ignores HTML form controls. Keep the task status visible
     // as a glyph, inside the paragraph for loose lists.
-    static const QRegularExpression checked(
+    static const auto *checked = new QRegularExpression(
         QStringLiteral(R"(<input type="checkbox" class="task-list-item-checkbox" disabled checked>(<p>)?)"));
-    static const QRegularExpression unchecked(
+    static const auto *unchecked = new QRegularExpression(
         QStringLiteral(R"(<input type="checkbox" class="task-list-item-checkbox" disabled>(<p>)?)"));
-    html.replace(checked, QStringLiteral("\\1&#9745;&nbsp;"));
-    html.replace(unchecked, QStringLiteral("\\1&#9744;&nbsp;"));
+    html.replace(*checked, QStringLiteral("\\1&#9745;&nbsp;"));
+    html.replace(*unchecked, QStringLiteral("\\1&#9744;&nbsp;"));
 
-    html = offlineHtml(html);
-
-    // Resolve linked SVGs on the preview worker with the same size and
-    // self-contained artwork checks as embedded diagrams. Keep the original
-    // image link as the fallback for files Qt's rich text already handled.
-    static const QRegularExpression linkedImage(
-        QStringLiteral(R"re(<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["'][^>]*>)re"),
-        QRegularExpression::CaseInsensitiveOption);
-    const QUrl base = QUrl::fromLocalFile(path).adjusted(QUrl::RemoveFilename);
-    auto sources = linkedImage.globalMatch(html);
-    QString withVectors;
-    qsizetype offset = 0;
-    while (sources.hasNext()) {
-        const auto match = sources.next();
-        const QUrl url = base.resolved(QUrl(unescapeCode(match.captured(1))));
-        if (!url.isLocalFile() || !url.path().endsWith(QLatin1String(".svg"), Qt::CaseInsensitive))
-            continue;
-        const QFileInfo info(url.toLocalFile());
-        if (!info.isFile() || info.size() > 128 * 1024)
-            continue;
-        QFile file(info.filePath());
-        if (!file.open(QIODevice::ReadOnly))
-            continue;
-        const QString source = diagramUrl(QString::fromUtf8(file.read(128 * 1024 + 1)));
-        if (source.isEmpty())
-            continue;
-        withVectors += QStringView(html).mid(offset, match.capturedStart(1) - offset);
-        withVectors += source;
-        offset = match.capturedEnd(1);
-    }
-    return withVectors + QStringView(html).mid(offset);
+    return offlineHtml(html, path);
 }
 
 }
@@ -476,7 +775,8 @@ QString renderMarkdownPreview(const QString &markdown, bool lightTheme, const QS
     return normalizePreviewHtml(MarkdownGraphics(lightTheme).toHtml(markdown), path);
 }
 
-QString renderHtmlPreview(const QString &html, const QString &path)
+QString renderHtmlPreview(const QString &html, bool lightTheme, const QString &path)
 {
-    return normalizePreviewHtml(MarkdownGraphics(false).toHtml(html, true), path);
+    const QString safeInput = stripRawHtmlBlocks(html);
+    return normalizePreviewHtml(MarkdownGraphics(lightTheme).toHtml(safeInput, true), path);
 }

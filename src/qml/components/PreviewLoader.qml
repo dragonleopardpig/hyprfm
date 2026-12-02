@@ -7,17 +7,17 @@ import HyprFM
 // rendering for as long as bat / pdfinfo / exiftool took to answer.
 //
 // The owner sets `path` and `kind` and calls reload(); results arrive on the
-// preview properties. Font previews are deliberately NOT handled here:
-// QFontDatabase is GUI-thread-only, and a font file is a local read rather
-// than a subprocess, so the owner still loads those synchronously.
+// preview properties. Font previews are read on the worker and registered on
+// the GUI thread when the result returns.
 QtObject {
     id: loader
 
     // Identifies this panel to PreviewService. Staleness is tracked per
     // requester, so the two panels never cancel one another.
     property string requester: String(loader)
+    property bool active: true
     property bool lightTheme: Theme.base.r * 0.2126 + Theme.base.g * 0.7152 + Theme.base.b * 0.0722 > 0.5
-    onLightThemeChanged: if (path !== "" && (kind === "text" || kind === "source")) reload()
+    onLightThemeChanged: if (active && path !== "" && (kind === "text" || kind === "source")) reload()
 
     // Bound by the owner. Deliberately read at debounce-fire time rather
     // than inside reload(): both derive from the owner's fileProps, which is
@@ -72,6 +72,7 @@ QtObject {
         _debounce.stop()
         previewService.cancelPreview(requester)
         loading = false
+        clear()
     }
 
     function reload() {

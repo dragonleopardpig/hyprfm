@@ -15,7 +15,7 @@ FocusScope {
     property int saveOperation: -1
     property string errorText: ""
     readonly property bool saving: saveOperation >= 0
-    readonly property bool hasDraft: note.text !== "" || fileName.text !== defaultName
+    readonly property bool hasDraft: note.text !== "" || (fileName.text !== defaultName && fileName.text.trim() !== "")
     readonly property bool canSave: !saving && directory !== "" && fileName.text.trim() !== "" && note.text !== ""
     signal dismissed()
     signal saved(string name)
@@ -28,6 +28,17 @@ FocusScope {
             errorText = ""
         }
         focusEditor()
+    }
+
+    function discard() {
+        if (saving)
+            return
+        note.clear()
+        fileName.text = ""
+        defaultName = ""
+        directory = ""
+        errorText = ""
+        dismissed()
     }
 
     function focusEditor() { note.forceActiveFocus() }
@@ -171,12 +182,24 @@ FocusScope {
             wrapMode: Text.Wrap
         }
 
-        Q.Button {
-            objectName: "scratchpadSave"
-            Layout.alignment: Qt.AlignRight
-            text: root.saving ? qsTr("Saving…") : qsTr("Save")
-            enabled: root.canSave
-            onClicked: root.save()
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spacing
+            Q.Button {
+                objectName: "scratchpadDiscard"
+                visible: root.hasDraft && !root.saving
+                text: qsTr("Discard")
+                variant: "ghost"
+                size: "small"
+                onClicked: root.discard()
+            }
+            Item { Layout.fillWidth: true }
+            Q.Button {
+                objectName: "scratchpadSave"
+                text: root.saving ? qsTr("Saving…") : qsTr("Save")
+                enabled: root.canSave
+                onClicked: root.save()
+            }
         }
     }
 }

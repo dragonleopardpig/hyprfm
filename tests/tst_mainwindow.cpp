@@ -990,7 +990,7 @@ private slots:
         QTRY_COMPARE(app.window->property("currentSelectedCount").toInt(), 1);
         QTest::keyClick(app.window, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(QFile::exists(target + "/move.txt"));
-        QVERIFY(!QFile::exists(source + "/move.txt"));
+        QTRY_VERIFY(!QFile::exists(source + "/move.txt"));
         QVERIFY(focusFile("untouched.txt"));
         QTest::keyClick(app.window, Qt::Key_L, Qt::ControlModifier);
         QTest::keyClick(app.window, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
@@ -5490,6 +5490,70 @@ private slots:
         QTest::keyClick(app.window, Qt::Key_D, Qt::ControlModifier);
         QTest::qWait(50);
         QCOMPARE(app.bookmarks->rowCount(), 1);
+    }
+
+    void testAuditFixesRecentsEmptyFilterQuickScratchpadToggleAndStatusBarHeight()
+    {
+        static QStringList capturedWarnings;
+        capturedWarnings.clear();
+        static QtMessageHandler previousHandler = nullptr;
+        previousHandler = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &ctx, const QString &msg) {
+            if (type >= QtWarningMsg)
+                capturedWarnings.append(msg);
+            if (previousHandler)
+                previousHandler(type, ctx, msg);
+        });
+        const auto restoreHandler = qScopeGuard([] { qInstallMessageHandler(previousHandler); });
+
+        App app;
+        const QString file = app.home.path() + QStringLiteral("/note.txt");
+        {
+            QFile out(file);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            out.write("hello\n");
+        }
+        QVERIFY(app.load());
+        auto *tab = app.tabModel->activeTab();
+        tab->navigateTo(app.home.path());
+        auto *baseModel = app.engine.rootContext()->contextProperty("fsModel").value<QObject *>();
+        QTRY_COMPARE(baseModel->property("rootPath").toString(), app.home.path());
+        QTRY_VERIFY(!baseModel->property("isLoading").toBool());
+
+        // 1. Toggling quick scratchpad opens and closes scratchpad cleanly.
+        QVERIFY(QMetaObject::invokeMethod(app.window, "showQuickPreview", Q_ARG(QVariant, file)));
+        QTRY_VERIFY(app.item(QStringLiteral("quickScratchpadButton")) && app.item(QStringLiteral("quickScratchpadButton"))->isVisible());
+        auto *quickBtn = app.item(QStringLiteral("quickScratchpadButton"));
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(quickBtn));
+        QTRY_VERIFY(app.item(QStringLiteral("scratchpadEditor")) && app.item(QStringLiteral("scratchpadEditor"))->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(app.item(QStringLiteral("quickPreview")), "scratchpadRequested"));
+        QTRY_VERIFY(!app.item(QStringLiteral("scratchpadEditor")) || !app.item(QStringLiteral("scratchpadEditor"))->isVisible());
+        QTest::keyClick(app.window, Qt::Key_Escape);
+        QTRY_VERIFY(!app.item(QStringLiteral("quickPreview")) || !app.item(QStringLiteral("quickPreview"))->isVisible());
+
+        // 2. StatusBar keeps its non-zero implicit height in split view when viewZoomPercent is 0.
+        auto *statusBar = app.item(QStringLiteral("statusBar"));
+        QVERIFY(statusBar);
+        const qreal singleHeight = statusBar->height();
+        QVERIFY(singleHeight >= 28.0);
+        tab->setSplitViewEnabled(true);
+        QTRY_COMPARE(statusBar->property("viewZoomPercent").toInt(), 0);
+        QVERIFY(statusBar->height() >= 28.0);
+        QCOMPARE(statusBar->height(), singleHeight);
+        tab->setSplitViewEnabled(false);
+
+        // 3. Recents live-filter emptied + Key_Down throws no TypeError.
+        auto *recentsBtn = app.item(QStringLiteral("quickAccess_Recents"));
+        QVERIFY(recentsBtn && recentsBtn->isVisible());
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(recentsBtn));
+        QTRY_COMPARE(app.window->property("primaryPaneIsRecents").toBool(), true);
+        for (int i = 0; i < 4; ++i)
+            QTest::keyClick(app.window, Qt::Key_Z);
+        QTest::keyClick(app.window, Qt::Key_Down);
+        QTest::qWait(50);
+
+        for (const QString &w : std::as_const(capturedWarnings)) {
+            QVERIFY2(!w.contains(QStringLiteral("TypeError")), qPrintable(w));
+        }
     }
 };
 
