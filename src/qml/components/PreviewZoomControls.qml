@@ -19,12 +19,15 @@ Item {
     readonly property real maximum: 4.0
     property bool sourceAvailable: false
     property bool showingSource: false
+    property bool editAvailable: false
+    property bool editing: false
     signal sourceToggled()
+    signal editRequested()
     signal interacted()
     onFactorChanged: zoomSlider.value = factor
     implicitHeight: Theme.controlSize + 8
-    height: available ? implicitHeight : 0
-    visible: available
+    height: (available || sourceAvailable || editAvailable) ? implicitHeight : 0
+    visible: available || sourceAvailable || editAvailable
 
     function setFactor(value) {
         factor = Math.max(minimum, Math.min(maximum, isFinite(value) ? value : 1))
@@ -83,14 +86,14 @@ Item {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 8
-        anchors.rightMargin: 8
-        spacing: 6
+        anchors.leftMargin: 6
+        anchors.rightMargin: 6
+        spacing: 4
         Q.Slider {
             id: zoomSlider
             objectName: "previewZoomSlider"
             Layout.fillWidth: true
-            Layout.minimumWidth: 48
+            Layout.minimumWidth: 28
             from: root.minimum
             to: root.maximum
             stepSize: 0.05
@@ -105,7 +108,7 @@ Item {
         HoverRect {
             id: zoomPercentButton
             objectName: "previewZoomPercent"
-            Layout.preferredWidth: Math.ceil(48 * Theme.uiScale)
+            Layout.preferredWidth: Math.ceil(42 * Theme.uiScale)
             Layout.preferredHeight: Theme.compactControlSize
             Layout.alignment: Qt.AlignVCenter
             tooltip: qsTr("Reset preview zoom to 100%")
@@ -124,6 +127,7 @@ Item {
         Q.Button {
             objectName: "previewSourceToggle"
             visible: root.sourceAvailable
+            enabled: !root.editing
             text: root.showingSource ? qsTr("Rendered") : qsTr("Source")
             Accessible.name: root.showingSource ? qsTr("Show rendered preview") : qsTr("Show source")
             variant: "ghost"
@@ -133,10 +137,20 @@ Item {
                 root.focusPreview()
             }
         }
+        Q.Button {
+            objectName: "previewEditButton"
+            visible: root.editAvailable
+            enabled: !root.editing
+            text: root.editing ? qsTr("Editing") : qsTr("Edit")
+            Accessible.name: qsTr("Edit source inline")
+            variant: "ghost"
+            size: "small"
+            onClicked: root.editRequested()
+        }
         HoverRect {
             id: resetZoomButton
             objectName: "resetPreviewZoom"
-            Layout.preferredWidth: Math.max(Theme.controlSize, Math.ceil(46 * Theme.uiScale))
+            Layout.preferredWidth: Math.max(Theme.compactControlSize, Math.ceil(36 * Theme.uiScale))
             Layout.preferredHeight: Theme.compactControlSize
             Layout.alignment: Qt.AlignVCenter
             tooltip: qsTr("Reset preview zoom to 100%")
@@ -216,17 +230,20 @@ Item {
             onWheel: wheel => { blocking = root.wheelZoom(wheel) }
         }
         WheelHandler {
+            enabled: !root.editing
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             acceptedModifiers: Qt.NoModifier
             onWheel: wheel => { blocking = root.scrollContent(wheel) }
         }
         WheelHandler {
+            enabled: !root.editing
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             acceptedModifiers: Qt.NoModifier
             orientation: Qt.Horizontal
             onWheel: wheel => { blocking = root.scrollContent(wheel) }
         }
         WheelHandler {
+            enabled: !root.editing
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             acceptedModifiers: Qt.ShiftModifier
             onWheel: wheel => { blocking = root.scrollContent(wheel) }

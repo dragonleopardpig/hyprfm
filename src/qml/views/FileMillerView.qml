@@ -12,6 +12,8 @@ FocusScope {
     property bool editingFolderFilter: false
     property bool scratchpadOpen: false
     readonly property alias scratchpadHost: previewColumn
+    readonly property alias editingPreview: sourceEditor.active
+    readonly property alias hasUnsavedPreviewEdit: sourceEditor.hasUnsavedChanges
     // Only the search proxy has a searchQuery; other models read undefined.
     property bool literalHighlight: false
     readonly property string highlightQuery:
@@ -180,6 +182,7 @@ FocusScope {
     }
     function focusNextColumn() {
         if (parentColumn.activeFocus) { root.ensureCurrentColumnFocus(); return }
+        if (sourceEditor.active) { sourceEditor.forceActiveFocus(); return }
         if (root.scratchpadOpen) { previewColumn.forceActiveFocus(); return }
         if (previewColumn.previewFilePath !== "") previewColumn.forceActiveFocus()
     }
@@ -189,7 +192,7 @@ FocusScope {
     }
 
     function ensureCurrentColumnFocus() {
-        if (!root.visible || !root.fileModel || root.editingFolderFilter || root.scratchpadOpen) return
+        if (!root.visible || !root.fileModel || root.editingFolderFilter || root.scratchpadOpen || sourceEditor.active) return
         currentColumn.forceActiveFocus()
         if (currentColumn.cursorIndex >= 0) {
             currentColumn.positionViewAtIndex(currentColumn.cursorIndex, ListView.Contain)
@@ -688,7 +691,7 @@ FocusScope {
                 focusScheduled = true
                 Qt.callLater(function() {
                     focusScheduled = false
-                    if (root.editingFolderFilter || root.scratchpadOpen) {
+                    if (root.editingFolderFilter || root.scratchpadOpen || sourceEditor.active) {
                         autoSelectFirst = false
                         return
                     }
@@ -1265,6 +1268,7 @@ FocusScope {
             property string metadataHint: ""
             property int pdfPageIndex: 0
             property real pdfWheelAccumulator: 0
+            property int previewRevision: 0
 
             readonly property string _mime: fileProps.mimeType || ""
             readonly property bool isRemoteUri: previewFilePath !== "" && fileOps.isRemotePath(previewFilePath)
@@ -1291,7 +1295,10 @@ FocusScope {
             readonly property bool hasVisualPreview: !showingSource && (isImage || (isVideo && videoPreviewAvailable))
             readonly property string visualSource: {
                 if (!hasVisualPreview || previewFilePath === "") return ""
-                if (isVideo || isTrashUri || isSvg) return "image://thumbnail/" + encodeURIComponent(previewFilePath)
+                if (isSvg)
+                    return "image://thumbnail/" + encodeURIComponent(previewFilePath)
+                        + (previewColumn.previewRevision > 0 ? "?rev=" + previewColumn.previewRevision : "")
+                if (isVideo || isTrashUri) return "image://thumbnail/" + encodeURIComponent(previewFilePath)
                 return "file://" + previewFilePath
             }
             readonly property string pdfImageSource: {
@@ -1321,6 +1328,11 @@ FocusScope {
             // The worker checks the bytes for binary data before displaying a sample.
             readonly property bool isText: showingSource || (previewFilePath !== "" && !isRemoteUri && !previewIsDir
                 && !isPaginatedDoc && !isImage && !isVideo && !isAudio && !isArchive && !isFont)
+            readonly property bool canEditPreview: root.visible && !root.scratchpadOpen
+                && previewFilePath !== "" && !previewIsDir && !isRemoteUri && !isTrashUri
+                && !isPaginatedDoc && !isVideo && !isAudio && !isArchive && !isFont
+                && (!isImage || isSvg)
+                && (isSvg || (isText && !previewColumn.textPreview.isBinary && previewColumn.textPreview.error === ""))
 
             // Only rendered documents use proportional text and wrap to the pane.
             readonly property bool isRichDocument: previewColumn.textPreview.markdown === true
@@ -1402,7 +1414,7 @@ FocusScope {
                 event.accepted = true
             }
 
-            Keys.enabled: !root.scratchpadOpen
+            Keys.enabled: !root.scratchpadOpen && !sourceEditor.active
             Keys.onPressed: event => handlePreviewKey(event)
 
             function handlePdfWheel(wheel) {
@@ -1458,6 +1470,9 @@ FocusScope {
             }
 
             onPreviewFilePathChanged: {
+                previewRevision = 0
+                if (sourceEditor.active && sourceEditor.filePath !== previewFilePath && !sourceEditor.hasUnsavedChanges)
+                    sourceEditor.closeImmediately(null)
                 pdfHoldSource = ""
                 pdfPageIndex = 0
                 pdfWheelAccumulator = 0
@@ -1477,6 +1492,12 @@ FocusScope {
                     sourceAvailable: previewColumn.sourceAvailable
                     showingSource: previewColumn.showingSource
                     onSourceToggled: previewLoader.toggleSource()
+                    editAvailable: previewColumn.canEditPreview
+                    editing: sourceEditor.active
+                    onEditRequested: {
+                        root.interactionStarted()
+                        sourceEditor.openForPath(previewColumn.previewFilePath)
+                    }
                     scrollTarget: (previewColumn.isImage && !previewColumn.showingSource) ? visualPreview : previewColumn.isPaginatedDoc ? pdfPreviewImage
                         : htmlPreview.ready ? null : previewColumn.isTable ? previewTable : textPreviewFlick
                     keyboardScrollTarget: previewColumn.previewIsDir ? previewDirList
@@ -2134,6 +2155,27 @@ FocusScope {
                         text: "No selection"
                         color: Qt.rgba(Theme.subtext.r, Theme.subtext.g, Theme.subtext.b, 0.5)
                         font.pointSize: Theme.fontSmall
+                    }
+
+                    PreviewSourceEditor {
+                        id: sourceEditor
+                        objectName: "millerPreviewEditor"
+                        requesterId: "millerEdit_" + (root.objectName || "primary")
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        z: 20
+                        zoomFactor: zoomControls.factor
+                        onSaved: savedPath => {
+                            if (savedPath === previewColumn.previewFilePath) {
+                                previewColumn.previewRevision += 1
+                                previewColumn.refreshPreview()
+                            }
+                        }
+                        onClosed: {
+                            if (previewColumn.previewFilePath !== "")
+                                previewColumn.refreshPreview()
+                            root.ensureCurrentColumnFocus()
+                        }
                     }
                 }
 

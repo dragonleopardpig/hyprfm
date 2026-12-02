@@ -57,7 +57,10 @@ ApplicationWindow {
     property QtObject scratchpadSplitTab: null
     property bool closingConfirmed: false
     readonly property bool editingScratchpad: !!scratchpadHost && !!scratchpad && scratchpad.activeFocus
-    readonly property bool editingPreviewSource: false
+    readonly property bool editingPreviewSource: (!!quickPreview && quickPreview.editingPreview)
+        || (!!primaryFileViewContainer && primaryFileViewContainer.editingPreview)
+        || (!!secondaryPaneLoader.item && !!secondaryPaneLoader.item.fileView
+            && secondaryPaneLoader.item.fileView.editingPreview)
     readonly property bool editingTextOverlay: editingScratchpad || editingPreviewSource
     readonly property bool editingPaneText: editingFolderFilter || editingScratchpad || editingPreviewSource
 
@@ -66,7 +69,10 @@ ApplicationWindow {
     }
 
     function hasUnsavedPreviewEdit() {
-        return false
+        const secondary = secondaryPaneLoader.item ? secondaryPaneLoader.item.fileView : null
+        return (!!root.quickPreview && root.quickPreview.hasUnsavedEdit)
+            || (!!primaryFileViewContainer && primaryFileViewContainer.hasUnsavedPreviewEdit)
+            || (!!secondary && secondary.hasUnsavedPreviewEdit)
     }
 
     function closeTabSafely(index) {
@@ -3783,9 +3789,11 @@ ApplicationWindow {
                 objectName: "unsavedCloseConfirmDialog"
                 title: qsTr("Discard unsaved changes?")
                 confirmText: qsTr("Discard & Close")
-                message: root.hasUnsavedScratchpad()
-                    ? qsTr("Your scratchpad has unsaved text or a save in progress. Closing now will discard it.")
-                    : qsTr("The preview editor has unsaved changes. Closing now will discard them.")
+                message: root.hasUnsavedScratchpad() && root.hasUnsavedPreviewEdit()
+                    ? qsTr("Your scratchpad and preview editor have unsaved changes. Closing now will discard them.")
+                    : root.hasUnsavedScratchpad()
+                        ? qsTr("Your scratchpad has unsaved text or a save in progress. Closing now will discard it.")
+                        : qsTr("The preview editor has unsaved changes. Closing now will discard them.")
                 onAccepted: {
                     root.closingConfirmed = true
                     root.close()

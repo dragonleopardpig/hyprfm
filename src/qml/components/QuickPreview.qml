@@ -15,7 +15,10 @@ FocusScope {
     property var fileModel: fsModel
     property bool scratchpadAvailable: false
     property bool scratchpadOpen: false
+    property int previewRevision: 0
     readonly property alias scratchpadHost: card
+    readonly property alias editingPreview: sourceEditor.active
+    readonly property alias hasUnsavedEdit: sourceEditor.hasUnsavedChanges
     signal scratchpadRequested()
 
     property var fileProps: ({})
@@ -137,6 +140,10 @@ FocusScope {
     // The worker checks the bytes for binary data before displaying a sample.
     readonly property bool isText: showingSource || (filePath !== "" && !isRemoteUri && !isDirectory
         && !isPaginatedDoc && !isImage && !isVideo && !isAudio && !isArchive && !isFont)
+    readonly property bool canEditPreview: active && !scratchpadOpen && filePath !== ""
+        && !isRemoteUri && !isTrashUri && !isDirectory && !isPaginatedDoc && !isVideo && !isAudio
+        && !isArchive && !isFont && (!isImage || isSvg)
+        && (isSvg || (isText && !textPreview.isBinary && textPreview.error === ""))
     // Only rendered documents use proportional text and wrap to the pane.
     readonly property bool isRichDocument: textPreview.markdown === true
         || textPreview.htmlDocument === true
@@ -196,7 +203,10 @@ FocusScope {
     readonly property string visualSource: {
         if (!hasVisualPreview || filePath === "")
             return ""
-        if (isVideo || isTrashUri || isSvg)
+        if (isSvg)
+            return "image://thumbnail/" + encodeURIComponent(filePath)
+                + (previewRevision > 0 ? "?rev=" + previewRevision : "")
+        if (isVideo || isTrashUri)
             return "image://thumbnail/" + encodeURIComponent(filePath)
         return "file://" + filePath
     }
@@ -258,7 +268,9 @@ FocusScope {
         if (!active)
             return
 
-        active = false
+        sourceEditor.requestClose(() => {
+            active = false
+        })
     }
 
     function currentIndex() {
@@ -272,10 +284,12 @@ FocusScope {
     function cycleFile(direction) {
         var files = directoryFiles
         if (files.length === 0) return
-        var idx = currentIndex()
-        if (idx < 0) idx = 0
-        idx = (idx + direction + files.length) % files.length
-        filePath = files[idx]
+        sourceEditor.requestClose(() => {
+            var idx = currentIndex()
+            if (idx < 0) idx = 0
+            idx = (idx + direction + files.length) % files.length
+            filePath = files[idx]
+        })
     }
 
     function refreshPreviewData() {
@@ -313,6 +327,7 @@ FocusScope {
             openAnim.start()
             Qt.callLater(function() { root.forceActiveFocus() })
         } else if (visible) {
+            sourceEditor.closeImmediately(null)
             root._forgetUnlockedArchive()
             // Closing: stop any in-flight worker from doing pointless work
             // and from repainting a panel the user is no longer looking at.
@@ -323,6 +338,7 @@ FocusScope {
         }
     }
     onFilePathChanged: {
+        previewRevision = 0
         // Moving to another file ends the unlocked archive's life.
         if (root._unlockedPath !== "" && root._unlockedPath !== root.filePath)
             root._forgetUnlockedArchive()
@@ -372,7 +388,7 @@ FocusScope {
         wheel.accepted = true
     }
 
-    Keys.enabled: !root.scratchpadOpen
+    Keys.enabled: !root.scratchpadOpen && !sourceEditor.active
     Keys.onEscapePressed: (event) => {
         event.accepted = true
         closePreview()
@@ -740,6 +756,9 @@ FocusScope {
                 sourceAvailable: root.sourceAvailable
                 showingSource: root.showingSource
                 onSourceToggled: previewLoader.toggleSource()
+                editAvailable: root.canEditPreview
+                editing: sourceEditor.active
+                onEditRequested: sourceEditor.openForPath(root.filePath)
                 scrollTarget: (root.isImage && !root.showingSource) ? visualPreview : root.isPaginatedDoc ? pdfPreviewImage
                     : htmlPreview.ready ? null : root.isTable ? previewTable : textPreviewFlick
                 keyboardScrollTarget: (root.isDirectory || root.isArchive) ? directoryPreviewList
@@ -1298,6 +1317,24 @@ FocusScope {
                                 wrapMode: Text.WordWrap
                                 horizontalAlignment: Text.AlignHCenter
                             }
+                        }
+                    }
+
+                    PreviewSourceEditor {
+                        id: sourceEditor
+                        objectName: "quickPreviewEditor"
+                        requesterId: "quickEdit"
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        z: 20
+                        zoomFactor: zoomControls.factor
+                        onSaved: {
+                            root.previewRevision += 1
+                            root.refreshPreviewData()
+                        }
+                        onClosed: {
+                            if (root.active)
+                                root.forceActiveFocus()
                         }
                     }
                 }

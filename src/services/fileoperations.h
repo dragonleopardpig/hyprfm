@@ -66,6 +66,10 @@ public:
     Q_INVOKABLE void createFile(const QString &parentPath, const QString &name);
     Q_INVOKABLE int saveScratchpad(const QString &parentPath, const QString &name, const QString &text);
     Q_INVOKABLE bool isScratchpadOperation(int operationId) const;
+    Q_INVOKABLE int saveTextFile(const QString &path, const QString &text,
+                                 qint64 expectedMtimeMs = -1,
+                                 const QString &encoding = QStringLiteral("utf-8"),
+                                 const QString &lineEnding = QStringLiteral("lf"));
     Q_INVOKABLE void openFile(const QString &path);
     Q_INVOKABLE void openInEditor(const QString &path);
     Q_INVOKABLE bool pathExists(const QString &path) const;
@@ -131,6 +135,8 @@ signals:
     // it (-1 for synchronous failures), so callers waiting on one operation
     // are not satisfied by another one finishing first.
     void operationFinished(bool success, const QString &error, int operationId = -1);
+    void textFileSaved(int operationId, const QString &path, bool success,
+                       const QString &error, qint64 newMtimeMs);
     // trashFiles() hit paths whose filesystem has no trash; the UI should
     // offer to delete them permanently.
     void trashUnsupported(const QStringList &paths);
@@ -207,6 +213,7 @@ private:
     QString m_currentFile;
     QList<ActiveTransfer> m_activeTransfers;
     int m_nextTransferId = 1;
+    int m_nextEditSaveId = 1;
     QByteArray m_processErrorOutput;
     QStringList m_pendingChangedPaths;
 };

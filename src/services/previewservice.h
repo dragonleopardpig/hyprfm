@@ -55,6 +55,11 @@ public:
     Q_INVOKABLE QVariantMap loadTextPreview(const QString &path, int maxBytes = 131072,
                                             int maxLines = 400, bool lightTheme = false,
                                             bool sourceOnly = false) const;
+    static constexpr int kMaxEditableTextBytes = 2 * 1024 * 1024;
+    Q_INVOKABLE QVariantMap loadEditableText(const QString &path, int maxBytes = kMaxEditableTextBytes) const;
+    Q_INVOKABLE void requestEditableText(const QString &requester, const QString &path,
+                                         int maxBytes = kMaxEditableTextBytes);
+    Q_INVOKABLE void cancelEditableText(const QString &requester);
     Q_INVOKABLE bool hasSourceView(const QString &name) const;
     Q_INVOKABLE QVariantMap prepareMarkdownGraphics(QObject *document, const QString &html) const;
     Q_INVOKABLE QVariantList layoutMarkdownGraphics(QObject *document, const QVariantList &images,
@@ -78,6 +83,7 @@ public slots:
 signals:
     void supportChanged();
     void previewReady(const QString &requester, const QString &path, const QVariantMap &data);
+    void editableTextReady(const QString &requester, const QString &path, const QVariantMap &data);
 
 private:
     // Only reading a font happens on the worker. Qt registers the bytes on
@@ -108,5 +114,6 @@ private:
         std::shared_ptr<std::atomic_bool> cancelled;
     };
     QHash<QString, PendingPreview> m_requests;
+    QHash<QString, PendingPreview> m_editRequests;
     bool m_extractMetadata = false;
 };

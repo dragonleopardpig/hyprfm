@@ -44,6 +44,9 @@ Item {
     readonly property var compactViewItem: compactLoader.item
     readonly property var computerViewItem: computerLoader.item
     readonly property var interfaceZoom: interfaceZoomControls
+    readonly property bool editingPreview: !root.showComputer && root.viewMode === "miller"
+        && !!root.millerViewItem && root.millerViewItem.editingPreview
+    readonly property bool hasUnsavedPreviewEdit: !!root.millerViewItem && root.millerViewItem.hasUnsavedPreviewEdit
     readonly property int viewZoomPercent: {
         const view = activeView()
         if (showComputer || !view) return 0
@@ -59,7 +62,8 @@ Item {
         fileView: root.activeView()
         viewZoomEnabled: !root.showComputer && root.scratchpadOverlay !== root
         previewControls: !root.showComputer && root.viewMode === "miller" && root.millerViewItem
-            && !root.millerViewItem.scratchpadOpen ? root.millerViewItem.previewControls : null
+            && !root.millerViewItem.scratchpadOpen && !root.millerViewItem.editingPreview
+            ? root.millerViewItem.previewControls : null
     }
 
     function clamp(value, lo, hi) {

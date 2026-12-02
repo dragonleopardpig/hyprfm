@@ -144,6 +144,7 @@ list(APPEND hyprfm_qml_module_args
         qml/components/PreviewLoader.qml
         qml/components/QuickPreview.qml
         qml/components/ScratchpadEditor.qml
+        qml/components/PreviewSourceEditor.qml
         qml/components/PreviewZoomControls.qml
         qml/components/InterfaceZoom.qml
         qml/components/FileDropArea.qml
