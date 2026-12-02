@@ -1220,8 +1220,13 @@ FocusScope {
                 target: typeof fsModel !== "undefined" ? fsModel : null
                 ignoreUnknownSignals: true
                 function onPropertiesReady(path, properties) {
-                    if (path === previewColumn.fileProps.path)
-                        previewColumn.fileProps = properties
+                    if (path !== previewColumn.previewFilePath || path !== previewColumn.fileProps.path)
+                        return
+                    const typeChanged = properties.mimeType !== previewColumn.fileProps.mimeType
+                        || properties.isDir !== previewColumn.fileProps.isDir
+                    previewColumn.fileProps = properties
+                    if (typeChanged)
+                        previewLoader.reload()
                 }
             }
             readonly property var textPreview: previewLoader.textPreview
@@ -1268,7 +1273,8 @@ FocusScope {
                 && typeof previewService !== "undefined" && previewService
                 ? previewService.documentKindLabel(previewFilePath, _mime) : "PDF"
             readonly property bool isArchive: !previewIsDir && !isEbook && fileOps.isArchive(previewFilePath)
-            readonly property bool isImage: !isRemoteUri && !previewIsDir && !isEbook && _mime.startsWith("image/")
+            readonly property bool isImage: !isRemoteUri && !previewIsDir && !isEbook
+                && typeof previewService !== "undefined" && previewService && previewService.supportsImagePreview(_mime)
             readonly property bool isSvg: isImage && _mime === "image/svg+xml"
             readonly property bool isVideo: !isRemoteUri && !previewIsDir && _mime.startsWith("video/")
             readonly property bool isAudio: !isRemoteUri && !previewIsDir && (_mime.startsWith("audio/") || false)
@@ -1307,29 +1313,9 @@ FocusScope {
             readonly property bool sourceAvailable: !isRemoteUri && !previewIsDir && !isEbook && previewFilePath !== ""
                 && (isSvg || (typeof previewService !== "undefined" && previewService && previewService.hasSourceView(previewFileName)))
             readonly property bool showingSource: sourceAvailable && previewLoader.showingSource
-            readonly property bool isText: {
-                if (showingSource) return true
-                if (isRemoteUri || previewIsDir || isPaginatedDoc || isImage || isVideo || isAudio || isArchive || isFont) return false
-                if (_mime.startsWith("text/") || sourceAvailable) return true
-                var textMimes = [
-                    "application/json", "application/xml", "application/x-yaml",
-                    "application/toml", "application/x-shellscript",
-                    "application/javascript", "application/typescript",
-                    "application/x-tex", "application/x-makefile",
-                    "application/x-desktop", "application/x-ruby",
-                    "application/x-perl", "application/x-python"
-                ]
-                if (textMimes.indexOf(_mime) >= 0) return true
-                var ext = previewFileName.lastIndexOf(".") >= 0
-                    ? previewFileName.substring(previewFileName.lastIndexOf(".") + 1).toLowerCase() : ""
-                if (ext === "") return previewFilePath !== ""
-                var textExt = ["txt", "md", "json", "yaml", "yml", "toml", "ini", "cfg", "conf",
-                               "sh", "bash", "zsh", "fish", "py", "js", "ts", "tsx", "jsx",
-                               "css", "html", "htm", "xml", "c", "cpp", "h", "hpp", "rs",
-                               "go", "java", "tex", "rb", "lua", "vim", "log", "diff",
-                               "patch", "cmake", "qml", "mk", "desktop"]
-                return textExt.indexOf(ext) >= 0
-            }
+            // The worker checks the bytes for binary data before displaying a sample.
+            readonly property bool isText: showingSource || (previewFilePath !== "" && !isRemoteUri && !previewIsDir
+                && !isPaginatedDoc && !isImage && !isVideo && !isAudio && !isArchive && !isFont)
 
             // Only rendered documents use proportional text and wrap to the pane.
             readonly property bool isRichDocument: previewColumn.textPreview.markdown === true

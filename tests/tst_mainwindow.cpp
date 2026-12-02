@@ -1420,7 +1420,8 @@ private slots:
         QTest::addColumn<bool>("quick");
         QTest::addColumn<QString>("extension");
         for (bool quick : {false, true}) {
-            for (const QString &ext : {QString("json"), QString("txt"), QString("md"), QString("csv")})
+            for (const QString &ext : {QString("json"), QString("txt"), QString("md"), QString("csv"),
+                                       QString("dxf"), QString("hyprfm-unknown-format")})
                 QTest::newRow(qPrintable((quick ? "quick-" : "miller-") + ext)) << quick << ext;
         }
     }
@@ -1436,16 +1437,22 @@ private slots:
             file.write("[\n");
         else if (extension == "csv")
             file.write("Name,Value\n");
+        else if (extension == "dxf")
+            file.write("  0\nSECTION\n  2\nENTITIES\n");
         for (int row = 0; row < 140; ++row) {
             if (extension == "json")
                 file.write(row == 139 ? "  \"preview row\"\n" : "  \"preview row\",\n");
             else if (extension == "csv")
                 file.write("preview row,1\n");
+            else if (extension == "dxf")
+                file.write("  0\nPOINT\n  8\n0\n 10\n1.0\n 20\n2.0\n");
             else
                 file.write("preview row\n\n");
         }
         if (extension == "json")
             file.write("]\n");
+        else if (extension == "dxf")
+            file.write("  0\nENDSEC\n  0\nEOF\n");
         file.close();
 
         QVERIFY(app.load());
@@ -1493,6 +1500,8 @@ private slots:
         if (extension != "csv") {
             auto *text = app.item(quick ? "quickPreviewText" : "millerPreviewText");
             QVERIFY(text);
+            if (extension == "dxf")
+                QVERIFY(text->property("text").toString().contains("SECTION"));
             QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(viewport));
             QTRY_VERIFY(text->hasActiveFocus());
             const qreal clickedOffset = offset();

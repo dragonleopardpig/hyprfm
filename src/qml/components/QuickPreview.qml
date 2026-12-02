@@ -23,8 +23,12 @@ FocusScope {
         target: root.fileModel
         ignoreUnknownSignals: true
         function onPropertiesReady(path, properties) {
-            if (root.active && path === root.fileProps.path)
-                root.fileProps = properties
+            if (!root.active || path !== root.filePath || path !== root.fileProps.path)
+                return
+            const typeChanged = properties.mimeType !== root.fileProps.mimeType || properties.isDir !== root.fileProps.isDir
+            root.fileProps = properties
+            if (typeChanged)
+                previewLoader.reload()
         }
     }
     readonly property var textPreview: previewLoader.textPreview
@@ -113,7 +117,7 @@ FocusScope {
     readonly property string docKindLabel: isPaginatedDoc
         ? previewService.documentKindLabel(filePath, _mime) : "PDF"
     readonly property bool isArchive: !isDirectory && !isEbook && fileOps.isArchive(filePath)
-    readonly property bool isImage: !isRemoteUri && !isDirectory && !isEbook && _mime.startsWith("image/")
+    readonly property bool isImage: !isRemoteUri && !isDirectory && !isEbook && previewService.supportsImagePreview(_mime)
     // SVGs need explicit routing through the thumbnail provider (QSvgRenderer
     // path). Qt's default Image handler treats viewBox-only SVGs as 0×0.
     readonly property bool isSvg: isImage && _mime === "image/svg+xml"
@@ -130,32 +134,9 @@ FocusScope {
     readonly property bool sourceAvailable: !isRemoteUri && !isDirectory && !isEbook && filePath !== ""
         && (isSvg || (previewService && previewService.hasSourceView(fileName)))
     readonly property bool showingSource: sourceAvailable && previewLoader.showingSource
-    readonly property bool isText: {
-        if (showingSource) return true
-        if (isRemoteUri || isDirectory || isPaginatedDoc || isImage || isVideo || isAudio || isArchive || isFont)
-            return false
-        if (_mime.startsWith("text/") || sourceAvailable)
-            return true
-        var textMimes = [
-            "application/json", "application/xml", "application/x-yaml",
-            "application/toml", "application/x-shellscript",
-            "application/javascript", "application/typescript",
-            "application/x-tex", "application/x-makefile",
-            "application/x-desktop", "application/x-ruby",
-            "application/x-perl", "application/x-python"
-        ]
-        if (textMimes.indexOf(_mime) >= 0)
-            return true
-        // Fallback: extensionless files and known text extensions not covered by MIME
-        if (fileExtension === "")
-            return true
-        var textExt = ["txt", "md", "json", "yaml", "yml", "toml", "ini", "cfg", "conf",
-                       "sh", "bash", "zsh", "fish", "py", "js", "ts", "tsx", "jsx",
-                       "css", "html", "htm", "xml", "c", "cpp", "h", "hpp", "rs",
-                       "go", "java", "tex", "rb", "lua", "vim", "log", "diff",
-                       "patch", "cmake", "qml", "mk", "desktop"]
-        return textExt.indexOf(fileExtension) >= 0
-    }
+    // The worker checks the bytes for binary data before displaying a sample.
+    readonly property bool isText: showingSource || (filePath !== "" && !isRemoteUri && !isDirectory
+        && !isPaginatedDoc && !isImage && !isVideo && !isAudio && !isArchive && !isFont)
     // Only rendered documents use proportional text and wrap to the pane.
     readonly property bool isRichDocument: textPreview.markdown === true
         || textPreview.htmlDocument === true

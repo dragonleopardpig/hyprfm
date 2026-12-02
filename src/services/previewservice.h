@@ -31,6 +31,7 @@ public:
     Q_INVOKABLE bool isEbookPath(const QString &path, const QString &mimeType = QString()) const;
     Q_INVOKABLE bool isDocumentPreviewAvailable(const QString &path, const QString &mimeType = QString()) const;
     Q_INVOKABLE QString documentKindLabel(const QString &path, const QString &mimeType = QString()) const;
+    Q_INVOKABLE bool supportsImagePreview(const QString &mimeType) const;
 
     // Async entry point. `kind` is one of "text", "source", "pdf", "archive",
     // "directory", "font", or "" for metadata only. Results arrive on previewReady;
