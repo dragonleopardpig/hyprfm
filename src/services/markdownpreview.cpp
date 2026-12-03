@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QProcess>
@@ -18,6 +19,7 @@
 #include <QUrl>
 #include <QUuid>
 #include <QXmlStreamReader>
+#include <QXmlStreamWriter>
 
 #ifdef HYPRFM_MARKDOWN_MATH
 #include "outlinesvg.h"
@@ -118,9 +120,13 @@ QString imageTag(const QString &source, const QString &description)
     return QStringLiteral("<img src=\"%1\" alt=\"%2\">").arg(source, description.toHtmlEscaped());
 }
 
-QString diagramUrl(const QString &source)
+// A figure in a Markdown file is often an editor's or a plotting library's SVG: a DOCTYPE,
+// <metadata>, Inkscape's and Sodipodi's own elements and attributes, a <style>. Its drawing is
+// kept and those left out, rather than the whole figure lost. Refused, still: what reaches outside
+// the file (a link, an image, an external url() or entity) or runs code.
+QString diagramUrl(const QString &source, qsizetype limit = 128 * 1024)
 {
-    if (source.size() > 128 * 1024)
+    if (source.size() > limit)
         return {};
 
     // Permit self-contained SVG geometry. Qt's SVG loader also understands
@@ -135,36 +141,108 @@ QString diagramUrl(const QString &source)
         QStringLiteral("linearGradient"), QStringLiteral("radialGradient"), QStringLiteral("stop"),
         QStringLiteral("marker"), QStringLiteral("pattern")
     };
+    // Loading or running anything refuses the figure outright.
+    static const auto *refused = new QSet<QString>{
+        QStringLiteral("script"), QStringLiteral("foreignObject"), QStringLiteral("image"),
+        QStringLiteral("feImage"), QStringLiteral("iframe"), QStringLiteral("audio"),
+        QStringLiteral("video"), QStringLiteral("object"), QStringLiteral("embed")
+    };
+    // A link or a switch keeps what it holds; any other element (metadata, an editor's own, a
+    // filter) is left out with all it holds.
+    static const auto *unwrapped = new QSet<QString>{QStringLiteral("a"), QStringLiteral("switch")};
     static const auto *externalUrl = new QRegularExpression(
         QStringLiteral(R"(url\s*\(\s*['"]?\s*[^#'"\s]|\\|/\*)"),
         QRegularExpression::CaseInsensitiveOption);
+    static const auto *importRule = new QRegularExpression(
+        QStringLiteral(R"(@import)"), QRegularExpression::CaseInsensitiveOption);
+    static const QString svgNs = QStringLiteral("http://www.w3.org/2000/svg");
+    static const QString xlinkNs = QStringLiteral("http://www.w3.org/1999/xlink");
+    static const QString xmlNs = QStringLiteral("http://www.w3.org/XML/1998/namespace");
+
     QXmlStreamReader xml(source.trimmed());
+    QByteArray cleaned;
+    QXmlStreamWriter out(&cleaned);
+    QList<bool> open;          // each open element: was its tag written (false: unwrapped)
+    int skipped = 0;           // depth inside an element left out
+    bool atRoot = true;
     while (!xml.atEnd()) {
         xml.readNext();
-        if (xml.isDTD() || xml.isEntityReference() || xml.isProcessingInstruction())
+        if (xml.isEntityReference() || (xml.isDTD() && !xml.entityDeclarations().isEmpty()))
             return {};
-        if (!xml.isStartElement())
-            continue;
-        if (!elements->contains(xml.name().toString()))
-            return {};
-        for (const auto &attribute : xml.attributes()) {
-            const auto attrName = attribute.name();
-            if (((attrName == QLatin1String("href") || attrName == QLatin1String("xlink:href"))
-                 && !attribute.value().startsWith(u'#'))
-                || externalUrl->matchView(attribute.value()).hasMatch()) {
-                return {};
+        if (xml.isStartElement()) {
+            if (skipped) {
+                ++skipped;
+                continue;
             }
+            const QString name = xml.name().toString();
+            const bool svg = xml.namespaceUri().isEmpty() || xml.namespaceUri() == svgNs;
+            if (svg && refused->contains(name))
+                return {};
+            if (atRoot && (!svg || name != QLatin1String("svg")))
+                return {};
+            if (svg && name == QLatin1String("style")) {
+                const QString css = xml.readElementText(QXmlStreamReader::SkipChildElements);
+                if (!externalUrl->match(css).hasMatch() && !importRule->match(css).hasMatch()) {
+                    out.writeStartElement(name);
+                    out.writeCharacters(css);
+                    out.writeEndElement();
+                }
+                continue;
+            }
+            if (!svg || !elements->contains(name)) {
+                if (svg && unwrapped->contains(name))
+                    open.append(false);       // (its own attributes, a link's href, unwritten)
+                else
+                    skipped = 1;
+                continue;
+            }
+            // (only what is written is judged: an editor's link or label left out costs nothing)
+            QList<QPair<QString, QString>> kept;
+            for (const auto &attribute : xml.attributes()) {
+                const QString value = attribute.value().toString();
+                if (externalUrl->match(value).hasMatch())
+                    return {};
+                if (attribute.name() == QLatin1String("href") && !value.startsWith(u'#'))
+                    return {};
+                if (attribute.name().startsWith(QLatin1String("on"), Qt::CaseInsensitive))
+                    continue;
+                const QStringView ns = attribute.namespaceUri();
+                if (ns.isEmpty())
+                    kept.append({attribute.name().toString(), value});
+                else if (ns == xlinkNs)
+                    kept.append({QStringLiteral("xlink:") + attribute.name().toString(), value});
+                else if (ns == xmlNs)
+                    kept.append({QStringLiteral("xml:") + attribute.name().toString(), value});
+            }
+            out.writeStartElement(name);
+            if (atRoot) {
+                out.writeAttribute(QStringLiteral("xmlns"), svgNs);
+                out.writeAttribute(QStringLiteral("xmlns:xlink"), xlinkNs);
+                atRoot = false;
+            }
+            for (const auto &[attrName, value] : std::as_const(kept))
+                out.writeAttribute(attrName, value);
+            open.append(true);
+        } else if (xml.isEndElement()) {
+            if (skipped) {
+                --skipped;
+                continue;
+            }
+            if (!open.isEmpty() && open.takeLast())
+                out.writeEndElement();
+        } else if ((xml.isCharacters() || xml.isCDATA()) && !skipped && !open.isEmpty()) {
+            out.writeCharacters(xml.text().toString());
         }
+        // (the DOCTYPE, comments and processing instructions are left out)
     }
-    if (xml.hasError())
+    if (xml.hasError() || atRoot)
         return {};
 
-    const QByteArray svg = source.trimmed().toUtf8();
-    QSvgRenderer renderer(svg);
+    QSvgRenderer renderer(cleaned);
     const QSize size = renderer.defaultSize();
     if (!renderer.isValid() || size.isEmpty() || size.width() > 4096 || size.height() > 4096)
         return {};
-    return svgDataUrl(svg, size);
+    return svgDataUrl(cleaned, size);
 }
 
 struct Equation
@@ -238,6 +316,191 @@ QString equationImage(const Equation &equation, bool lightTheme)
 #endif
 }
 
+// A YAML header (--- ... --- at the very top, as Jekyll, Hugo, pandoc and Obsidian write one) is
+// shown as GitHub shows it, a table of its keys, not as a rule and a heading of raw YAML. Only a
+// header of `key: value` lines (and their indented or listed continuations) counts as one.
+QString takeFrontMatter(QString *markdown)
+{
+    static const auto *header = new QRegularExpression(QStringLiteral(
+        R"(\A\x{FEFF}?---[ \t]*\r?\n((?:.*\r?\n){0,200}?)(?:---|\.\.\.)[ \t]*(?:\r?\n|\z))"));
+    static const auto *keyLine = new QRegularExpression(
+        QStringLiteral(R"(^([A-Za-z0-9_][\w .-]*?)[ \t]*:(?:[ \t]+(.*))?$)"));
+    const auto match = header->match(*markdown);
+    if (!match.hasMatch())
+        return {};
+    QList<QPair<QString, QStringList>> entries;
+    const QStringList lines = match.captured(1).split(u'\n');
+    for (QString line : lines) {
+        line.remove(u'\r');
+        if (line.trimmed().isEmpty() || line.trimmed().startsWith(u'#'))
+            continue;
+        const bool continued = line.front().isSpace() || line.startsWith(QLatin1String("- "));
+        if (continued) {
+            if (entries.isEmpty())
+                return {};
+            QString item = line.trimmed();
+            if (item.startsWith(QLatin1String("- ")))
+                item = item.mid(2).trimmed();
+            entries.last().second.append(item);
+            continue;
+        }
+        const auto key = keyLine->match(line);
+        if (!key.hasMatch())
+            return {};               // (not YAML: a rule and a heading, as written)
+        QString value = key.captured(2).trimmed();
+        if (value == QLatin1String("|") || value == QLatin1String(">"))
+            value.clear();
+        entries.append({key.captured(1), value.isEmpty() ? QStringList{} : QStringList{value}});
+    }
+    if (entries.isEmpty())
+        return {};
+    QString table = QStringLiteral("<table border=\"1\" cellpadding=\"4\" cellspacing=\"0\">");
+    for (auto &[key, values] : entries) {
+        for (QString &value : values) {
+            if (value.size() >= 2 && (value.front() == u'"' || value.front() == u'\'')
+                && value.back() == value.front()) {
+                value = value.mid(1, value.size() - 2);
+            }
+        }
+        table += QStringLiteral("<tr><th align=\"left\">%1</th><td>%2</td></tr>")
+                     .arg(key.toHtmlEscaped(), values.join(QStringLiteral(", ")).toHtmlEscaped());
+    }
+    markdown->remove(0, match.capturedLength());
+    return table + QStringLiteral("</table>");
+}
+
+// Footnotes, as GitHub has them and md4c does not: each [^name] a raised number, in the order
+// first referred to, the notes -- [^name]: text, and its lines indented under it -- numbered at
+// the end below a rule. Code, fenced or inline, is left as written.
+QString withFootnotes(const QString &markdown)
+{
+    if (!markdown.contains(QLatin1String("[^")))
+        return markdown;
+    static const auto *definition = new QRegularExpression(
+        QStringLiteral(R"(^ {0,3}\[\^([^\]\s]+)\]:[ \t]?(.*)$)"));
+    static const auto *fence = new QRegularExpression(QStringLiteral(R"(^ {0,3}(`{3,}|~{3,}))"));
+    static const auto *reference = new QRegularExpression(QStringLiteral(R"(\[\^([^\]\s]+)\])"));
+    const QStringList lines = markdown.split(u'\n');
+    QHash<QString, QString> notes;
+    QStringList body;
+    QList<bool> inCode;
+    QString fenceMark;
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+        const QString &line = lines.at(i);
+        const auto opened = fence->match(line);
+        if (!fenceMark.isEmpty()) {
+            if (opened.hasMatch() && opened.captured(1).front() == fenceMark.front()
+                && opened.captured(1).size() >= fenceMark.size()) {
+                fenceMark.clear();
+            }
+            body.append(line);
+            inCode.append(true);
+            continue;
+        }
+        if (opened.hasMatch()) {
+            fenceMark = opened.captured(1);
+            body.append(line);
+            inCode.append(true);
+            continue;
+        }
+        const auto note = definition->match(line);
+        if (!note.hasMatch()) {
+            body.append(line);
+            inCode.append(false);
+            continue;
+        }
+        QString text = note.captured(2).trimmed();
+        qsizetype next = i + 1;
+        auto indented = [](const QString &l) {
+            return l.startsWith(QLatin1String("    ")) || l.startsWith(u'\t');
+        };
+        while (next < lines.size()) {
+            if (indented(lines.at(next))) {
+                text += u'\n' + lines.at(next).trimmed();
+            } else if (lines.at(next).trimmed().isEmpty() && next + 1 < lines.size()
+                       && indented(lines.at(next + 1))) {
+                text += u'\n';
+            } else {
+                break;
+            }
+            ++next;
+        }
+        if (!notes.contains(note.captured(1)))
+            notes.insert(note.captured(1), text);
+        i = next - 1;
+    }
+    if (notes.isEmpty())
+        return markdown;
+
+    QStringList order;
+    for (qsizetype k = 0; k < body.size(); ++k) {
+        if (inCode.at(k) || !body.at(k).contains(QLatin1String("[^")))
+            continue;
+        QString line = body.at(k);
+        QString out;
+        qsizetype pos = 0;
+        auto refs = reference->globalMatch(line);
+        while (refs.hasNext()) {
+            const auto ref = refs.next();
+            // (inside an inline code span: an odd count of backticks before it)
+            if (QStringView(line).left(ref.capturedStart()).count(u'`') % 2 || !notes.contains(ref.captured(1)))
+                continue;
+            if (!order.contains(ref.captured(1)))
+                order.append(ref.captured(1));
+            out += QStringView(line).mid(pos, ref.capturedStart() - pos);
+            out += QStringLiteral("<sup>%1</sup>").arg(order.indexOf(ref.captured(1)) + 1);
+            pos = ref.capturedEnd();
+        }
+        body[k] = out + QStringView(line).mid(pos);
+    }
+    if (order.isEmpty())
+        return body.join(u'\n');
+    body << QString() << QStringLiteral("---") << QString();
+    for (qsizetype n = 0; n < order.size(); ++n) {
+        const QStringList parts = notes.value(order.at(n)).split(u'\n');
+        body << QStringLiteral("%1. %2").arg(n + 1).arg(parts.first());
+        for (qsizetype k = 1; k < parts.size(); ++k)
+            body << (parts.at(k).isEmpty() ? QString() : QStringLiteral("    ") + parts.at(k));
+    }
+    return body.join(u'\n');
+}
+
+// GitHub's notes -- a quote opening [!NOTE], [!TIP], [!IMPORTANT], [!WARNING] or [!CAUTION] --
+// headed by their name in their colour, not the marker as text.
+QString withAlerts(const QString &html, bool lightTheme)
+{
+    if (!html.contains(QLatin1String("[!")))
+        return html;
+    static const auto *alert = new QRegularExpression(
+        QStringLiteral(R"((<blockquote>\s*<p>)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n|<br\s*/?>\s*)?)"),
+        QRegularExpression::CaseInsensitiveOption);
+    struct Kind { const char *name; const char *light; const char *dark; };
+    static const Kind kinds[] = {
+        {"Note", "#0969da", "#4493f8"}, {"Tip", "#1a7f37", "#3fb950"},
+        {"Important", "#8250df", "#ab7df8"}, {"Warning", "#9a6700", "#d29922"},
+        {"Caution", "#d1242f", "#f85149"}};
+    QString out;
+    qsizetype pos = 0;
+    auto matches = alert->globalMatch(html);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        const QString which = match.captured(2).toLower();
+        const Kind *kind = &kinds[0];
+        for (const Kind &k : kinds) {
+            if (which == QString::fromLatin1(k.name).toLower())
+                kind = &k;
+        }
+        const bool ends = QStringView(html).mid(match.capturedEnd()).startsWith(QLatin1String("</p>"));
+        out += QStringView(html).mid(pos, match.capturedStart() - pos);
+        out += match.captured(1)
+            + QStringLiteral("<b><span style=\"color:%1\">%2</span></b>")
+                  .arg(QLatin1String(lightTheme ? kind->light : kind->dark), QLatin1String(kind->name))
+            + (ends ? QString() : QStringLiteral("<br>"));
+        pos = match.capturedEnd();
+    }
+    return out + QStringView(html).mid(pos);
+}
+
 class MarkdownGraphics
 {
 public:
@@ -250,9 +513,15 @@ public:
     {
         if (alreadyHtml)
             return render(markdown);
-        const QString protectedText = protectEquations(markdown);
+        QString text = markdown;
+        const QString header = takeFrontMatter(&text);
+        // (an opening rule that is no YAML header stays a rule: Qt's own reader would take
+        // everything up to the next one as a header, and drop it)
+        if (header.isEmpty() && QStringView(text).trimmed().startsWith(QLatin1String("---")))
+            text.prepend(u'\n');
+        const QString protectedText = protectEquations(withFootnotes(text));
         const QString html = md4cHtml(protectedText);
-        return render(html.isEmpty() ? qtHtml(protectedText) : html);
+        return header + render(html.isEmpty() ? qtHtml(protectedText) : withAlerts(html, m_lightTheme));
     }
 
 private:
@@ -522,7 +791,7 @@ QString resolveAllowedImgSrc(const QString &rawValue, const QString &docPath, bo
             return {};
         }
         if (canonTarget.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
-            if (targetInfo.size() > 128 * 1024) {
+            if (targetInfo.size() > kMarkdownSvgFileLimit) {
                 *dropImage = true;
                 return {};
             }
@@ -531,7 +800,8 @@ QString resolveAllowedImgSrc(const QString &rawValue, const QString &docPath, bo
                 *dropImage = true;
                 return {};
             }
-            const QString sanitized = diagramUrl(QString::fromUtf8(file.read(128 * 1024 + 1)));
+            const QString sanitized = diagramUrl(
+                QString::fromUtf8(file.read(kMarkdownSvgFileLimit + 1)), kMarkdownSvgFileLimit);
             if (sanitized.isEmpty()) {
                 *dropImage = true;
                 return {};
@@ -733,8 +1003,19 @@ QString offlineHtml(const QString &html, const QString &docPath)
             rebuilt += QStringLiteral(" /");
         rebuilt += u'>';
 
-        if (!isImg || (imageAllowed && !dropImage))
+        if (!isImg || (imageAllowed && !dropImage)) {
             clean += rebuilt;
+        } else {
+            // An image that cannot be shown -- a remote one, or a figure refused -- says so by
+            // its caption, its source never written: a figure no longer vanishes without a word.
+            QString alt;
+            for (const ParsedAttr &attr : std::as_const(parsedAttrs)) {
+                if (attr.lowerName == QLatin1String("alt") && attr.hasValue)
+                    alt = decodeHtmlEntities(attr.value);
+            }
+            clean += alt.isEmpty() ? QStringLiteral("<i>[image]</i>")
+                                   : QStringLiteral("<i>[image: %1]</i>").arg(alt.toHtmlEscaped());
+        }
         i = p;
     }
 

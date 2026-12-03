@@ -62,7 +62,7 @@ QVariantMap PreviewService::prepareMarkdownGraphics(QObject *document, const QSt
         const auto tag = tags.next();
         if (tag.captured(6) != expectedToken)
             continue;
-        if (images.size() >= 256 || tag.capturedLength(1) > 512 * 1024)
+        if (images.size() >= 256 || tag.capturedLength(1) > kMarkdownSvgFileLimit / 3 * 4 + 4)
             continue;
         const QSize size(tag.captured(2).toInt(), tag.captured(3).toInt());
         if (size.isEmpty() || size.width() > 8192 || size.height() > 4096)
