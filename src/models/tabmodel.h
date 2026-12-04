@@ -11,6 +11,7 @@ class TabModel : public QObject
     Q_PROPERTY(QString currentPath READ currentPath NOTIFY currentPathChanged)
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
     Q_PROPERTY(QString viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
+    Q_PROPERTY(QString secondaryViewMode READ secondaryViewMode WRITE setSecondaryViewMode NOTIFY secondaryViewModeChanged)
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY historyChanged)
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY historyChanged)
     Q_PROPERTY(bool splitViewEnabled READ splitViewEnabled WRITE setSplitViewEnabled NOTIFY splitViewEnabledChanged)
@@ -27,6 +28,7 @@ public:
     QString currentPath() const;
     QString title() const;
     QString viewMode() const;
+    QString secondaryViewMode() const;
     bool canGoBack() const;
     bool canGoForward() const;
     bool splitViewEnabled() const;
@@ -38,6 +40,7 @@ public:
     bool sortAscending() const;
 
     void setViewMode(const QString &mode);
+    void setSecondaryViewMode(const QString &mode);
     // Maps retired and unrecognised view modes onto a mode the UI can render.
     static QString normalizeViewMode(const QString &mode);
     void setSplitViewEnabled(bool enabled);
@@ -61,6 +64,7 @@ signals:
     void currentPathChanged();
     void titleChanged();
     void viewModeChanged();
+    void secondaryViewModeChanged();
     void historyChanged();
     void splitViewEnabledChanged();
     void splitOrientationChanged();
@@ -72,6 +76,7 @@ private:
     QString m_currentPath;
     QString m_secondaryCurrentPath;
     QString m_viewMode;
+    QString m_secondaryViewMode;
     QStringList m_backStack;
     QStringList m_forwardStack;
     QStringList m_secondaryBackStack;

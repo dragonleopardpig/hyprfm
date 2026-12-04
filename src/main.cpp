@@ -1195,28 +1195,24 @@ int main(int argc, char *argv[])
             ? activeTab->secondaryCurrentPath() : initialPrimaryPath;
 
         auto *fsModel = new FileSystemModel(w);
-        fsModel->setShowHidden(config->showHidden());
-        fsModel->setHiddenLast(config->hiddenLast());
-        fsModel->setRootPath(initialPrimaryPath);
         auto *splitFsModel = new FileSystemModel(w);
-        splitFsModel->setShowHidden(config->showHidden());
-        splitFsModel->setHiddenLast(config->hiddenLast());
-        if (activeTab && activeTab->splitViewEnabled())
-            splitFsModel->setRootPath(initialSecondaryPath);
         auto *millerParentModel = new FileSystemModel(w);
-        millerParentModel->setShowHidden(config->showHidden());
-        millerParentModel->setHiddenLast(config->hiddenLast());
         auto *millerPreviewModel = new FileSystemModel(w);
-        millerPreviewModel->setShowHidden(config->showHidden());
-        millerPreviewModel->setHiddenLast(config->hiddenLast());
-        mark("fsModels populated");
-        QObject::connect(config, &ConfigManager::configChanged, w,
-                         [=]() {
-            for (FileSystemModel *model : {fsModel, splitFsModel, millerParentModel, millerPreviewModel}) {
+        auto *splitMillerParentModel = new FileSystemModel(w);
+        auto *splitMillerPreviewModel = new FileSystemModel(w);
+        const auto applyHiddenSettings = [=]() {
+            for (FileSystemModel *model : {fsModel, splitFsModel, millerParentModel, millerPreviewModel,
+                                           splitMillerParentModel, splitMillerPreviewModel}) {
                 model->setHiddenLast(config->hiddenLast());
                 model->setShowHidden(config->showHidden());
             }
-        });
+        };
+        applyHiddenSettings();
+        fsModel->setRootPath(initialPrimaryPath);
+        if (activeTab && activeTab->splitViewEnabled())
+            splitFsModel->setRootPath(initialSecondaryPath);
+        mark("fsModels populated");
+        QObject::connect(config, &ConfigManager::configChanged, w, applyHiddenSettings);
 
         auto *searchResults = new SearchResultsModel(w);
         auto *searchProxy = new SearchProxyModel(w);
@@ -1243,6 +1239,8 @@ int main(int argc, char *argv[])
         context->setContextProperty("splitFsModel", splitFsModel);
         context->setContextProperty("millerParentModel", millerParentModel);
         context->setContextProperty("millerPreviewModel", millerPreviewModel);
+        context->setContextProperty("splitMillerParentModel", splitMillerParentModel);
+        context->setContextProperty("splitMillerPreviewModel", splitMillerPreviewModel);
         context->setContextProperty("folderFilter", new SearchProxyModel(w, false));
         context->setContextProperty("splitFolderFilter", new SearchProxyModel(w, false));
         context->setContextProperty("searchProxy", searchProxy);

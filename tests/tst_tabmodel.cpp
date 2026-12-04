@@ -460,6 +460,30 @@ private slots:
         QCOMPARE(restored.activeTab()->viewMode(), QString("compact"));
     }
 
+    void testSplitViewModesSurviveRestoringAndReopeningTabs()
+    {
+        TabListModel model;
+        const QJsonArray oldSession { QJsonObject{{"path", QDir::homePath()}, {"viewMode", "compact"},
+                                                 {"splitViewEnabled", true}} };
+        model.restoreSession(oldSession, 0);
+        auto *tab = model.activeTab();
+        QCOMPARE(tab->secondaryViewMode(), QStringLiteral("compact"));
+        QSignalSpy sessionChanges(&model, &TabListModel::sessionChanged);
+        tab->setSecondaryViewMode("detailed");
+        QCOMPARE(sessionChanges.count(), 1);
+        QCOMPARE(tab->viewMode(), QStringLiteral("compact"));
+
+        TabListModel restored;
+        restored.restoreSession(model.saveSession(), 0);
+        QCOMPARE(restored.activeTab()->viewMode(), QStringLiteral("compact"));
+        QCOMPARE(restored.activeTab()->secondaryViewMode(), QStringLiteral("detailed"));
+        restored.addTab();
+        restored.closeTab(0);
+        restored.reopenClosedTab();
+        QCOMPARE(restored.activeTab()->viewMode(), QStringLiteral("compact"));
+        QCOMPARE(restored.activeTab()->secondaryViewMode(), QStringLiteral("detailed"));
+    }
+
     void testNormalizeViewModeKeepsValidModes()
     {
         for (const QString &mode : {QStringLiteral("grid"), QStringLiteral("detailed"),

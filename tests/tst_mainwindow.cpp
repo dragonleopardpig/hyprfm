@@ -233,6 +233,8 @@ class TestMainWindow : public QObject
             ctx->setContextProperty("splitFsModel", splitFsModel);
             ctx->setContextProperty("millerParentModel", millerParentModel);
             ctx->setContextProperty("millerPreviewModel", millerPreviewModel);
+            ctx->setContextProperty("splitMillerParentModel", new FileSystemModel(&owner));
+            ctx->setContextProperty("splitMillerPreviewModel", new FileSystemModel(&owner));
             ctx->setContextProperty("folderFilter", new SearchProxyModel(&owner, false));
             ctx->setContextProperty("splitFolderFilter", new SearchProxyModel(&owner, false));
             ctx->setContextProperty("devices", devices);
@@ -4169,6 +4171,59 @@ private slots:
         QTest::keyClick(app.window, Qt::Key_4, Qt::ControlModifier);
         QTRY_COMPARE(app.tabModel->activeTab()->viewMode(), QString("compact"));
         QTRY_VERIFY(compact->property("current").toBool());
+    }
+
+    void testToolbarViewSwitcherTargetsActiveSplitPane()
+    {
+        App app;
+        const QString leftParent = app.home.path() + "/left";
+        const QString rightParent = app.home.path() + "/right";
+        QVERIFY(QDir().mkpath(leftParent + "/files"));
+        QVERIFY(QDir().mkpath(rightParent + "/files"));
+        QVERIFY(app.load());
+        auto *tab = app.tabModel->activeTab();
+        tab->navigateTo(leftParent + "/files");
+        QVERIFY(QMetaObject::invokeMethod(app.window, "toggleSplitView"));
+        tab->navigateSecondaryTo(rightParent + "/files");
+        QTRY_COMPARE(app.window->property("splitTransitionProgress").toReal(), qreal(1));
+
+        auto *leftHeader = app.item("primaryPaneHeader");
+        auto *rightHeader = app.item("secondaryPaneHeader");
+        auto *leftView = app.item("primaryFileView");
+        auto *grid = app.item("viewModeButton_grid");
+        auto *detailed = app.item("viewModeButton_detailed");
+        auto *miller = app.item("viewModeButton_miller");
+        QVERIFY(leftHeader && rightHeader && leftView && grid && detailed && miller);
+        QVariant result;
+        QVERIFY(QMetaObject::invokeMethod(app.window, "fileViewForPane", Q_RETURN_ARG(QVariant, result),
+                                          Q_ARG(QVariant, QStringLiteral("secondary"))));
+        auto *rightView = result.value<QQuickItem *>();
+        QVERIFY(rightView);
+
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(rightHeader));
+        QTRY_COMPARE(app.window->property("activePane").toString(), QStringLiteral("secondary"));
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(detailed));
+        QTRY_COMPARE(rightView->property("viewMode").toString(), QStringLiteral("detailed"));
+        QCOMPARE(leftView->property("viewMode").toString(), QStringLiteral("grid"));
+        QTRY_VERIFY(detailed->property("current").toBool());
+
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(leftHeader));
+        QTRY_VERIFY(grid->property("current").toBool());
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(miller));
+        QTRY_COMPARE(leftView->property("viewMode").toString(), QStringLiteral("miller"));
+        QCOMPARE(rightView->property("viewMode").toString(), QStringLiteral("detailed"));
+
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(rightHeader));
+        QTRY_VERIFY(detailed->property("current").toBool());
+        QTest::keyClick(app.window, Qt::Key_2, Qt::ControlModifier);
+        QTRY_COMPARE(rightView->property("viewMode").toString(), QStringLiteral("miller"));
+        const auto parentListing = [](QQuickItem *container) {
+            auto *view = container->property("millerViewItem").value<QQuickItem *>();
+            return view ? view->property("parentListing").value<FileSystemModel *>() : nullptr;
+        };
+        QTRY_VERIFY(parentListing(leftView) && parentListing(rightView));
+        QCOMPARE(parentListing(leftView)->rootPath(), leftParent);
+        QCOMPARE(parentListing(rightView)->rootPath(), rightParent);
     }
 
     void testCompactViewRoutesSelectionInSplitPanesAndSearch()

@@ -108,7 +108,6 @@ ApplicationWindow {
                 root.clearPaneSearch("primary")
                 root.clearPaneSearch("secondary")
                 fsModel.setRootPath(tabModel.activeTab.currentPath)
-                root.syncMillerParentModel(tabModel.activeTab.currentPath)
                 if (tabModel.activeTab.splitViewEnabled)
                     splitFsModel.setRootPath(tabModel.activeTab.secondaryCurrentPath)
                 root.applyFolderSort(tabModel.activeTab.currentPath)
@@ -131,7 +130,6 @@ ApplicationWindow {
             if (tabModel.activeTab) {
                 if (root.scratchpadPane === "primary") root.closeScratchpad()
                 fsModel.setRootPath(tabModel.activeTab.currentPath)
-                root.syncMillerParentModel(tabModel.activeTab.currentPath)
                 root.setPaneRecents("primary", false)
                 root.clearPaneSearch("primary")
                 root.applyFolderSort(tabModel.activeTab.currentPath)
@@ -151,10 +149,10 @@ ApplicationWindow {
             root.applyActiveTabSort()
         }
         function onViewModeChanged() {
-            root.closeScratchpad()
-            if (tabModel.activeTab)
-                root.syncMillerParentModel(tabModel.activeTab.currentPath)
-            root.scheduleActivePaneFocus()
+            root.paneViewModeChanged("primary")
+        }
+        function onSecondaryViewModeChanged() {
+            root.paneViewModeChanged("secondary")
         }
         function onSplitViewEnabledChanged() {
             if (!tabModel.activeTab)
@@ -205,7 +203,6 @@ ApplicationWindow {
             fsModel.setRootPath(tabModel.activeTab.currentPath)
             if (tabModel.activeTab.splitViewEnabled)
                 splitFsModel.setRootPath(tabModel.activeTab.secondaryCurrentPath)
-            root.syncMillerParentModel(tabModel.activeTab.currentPath)
             root.applyFolderSort(tabModel.activeTab.currentPath)
             root.applyActiveTabSort()
         }
@@ -599,16 +596,6 @@ ApplicationWindow {
         return slashIndex > 0 ? path.substring(0, slashIndex) : "/"
     }
 
-    function syncMillerParentModel(path) {
-        if (!tabModel.activeTab || tabModel.activeTab.viewMode !== "miller") {
-            millerParentModel.setRootPath("")
-            return
-        }
-
-        var parent = path ? fileOps.parentPath(path) : ""
-        millerParentModel.setRootPath(parent && parent !== path ? parent : "")
-    }
-
     function isLocalPath(path) {
         return !!path && !fileOps.isRemotePath(path) && path.indexOf("://") < 0
     }
@@ -657,7 +644,7 @@ ApplicationWindow {
         if (!tab || !folder)
             return
 
-        if (tab.viewMode === "miller") {
+        if (root.paneViewMode(pane) === "miller") {
             const preview = root.fileViewForPane(pane)?.millerViewItem
             root.openScratchpad(pane, preview?.scratchpadHost, folder, pane)
             return
@@ -864,6 +851,28 @@ ApplicationWindow {
         return fileViewForPane(activePane)
     }
 
+    function paneViewMode(pane) {
+        const tab = tabModel.activeTab
+        if (!tab) return "grid"
+        return pane === "secondary" ? (tab.secondaryViewMode || tab.viewMode) : tab.viewMode
+    }
+
+    function setActivePaneViewMode(mode) {
+        const tab = tabModel.activeTab
+        if (!tab) return
+        if (activePane === "secondary" && tab.splitViewEnabled)
+            tab.secondaryViewMode = mode
+        else
+            tab.viewMode = mode
+    }
+
+    function paneViewModeChanged(pane) {
+        if (root.scratchpadHost && root.scratchpadPane === pane)
+            root.closeScratchpad()
+        if (root.activePane === pane)
+            root.scheduleActivePaneFocus()
+    }
+
     function focusPathInPane(pane, path, reveal) {
         var view = fileViewForPane(pane)
         if (view && view.focusPath)
@@ -1002,7 +1011,7 @@ ApplicationWindow {
     }
     function resizeGridIcons(steps) {
         const view = root.activeSubView()
-        if (!view || !tabModel.activeTab || tabModel.activeTab.viewMode !== "grid" || root.paneIsComputer(activePane)) return
+        if (!view || root.paneViewMode(activePane) !== "grid" || root.paneIsComputer(activePane)) return
         if (steps === 0) view.resetZoom()
         else view.zoomByWheel(-steps * 42)
     }
@@ -1315,6 +1324,7 @@ ApplicationWindow {
                 // search or filter belonged to the folder it is leaving.
                 root.clearPaneSearch("primary")
                 tabModel.activeTab.navigateTo(tabModel.activeTab.secondaryCurrentPath)
+                tabModel.activeTab.viewMode = tabModel.activeTab.secondaryViewMode
                 root.setPaneRecents("primary", root.paneIsRecents("secondary"))
                 if (!fromComputer)
                     primaryFileViewContainer.restoreSelection(selected, cursorPath, tabModel.activeTab.currentPath)
@@ -3836,7 +3846,7 @@ ApplicationWindow {
                 fileModel: root.paneBaseModel(root.activePane)
                 splitViewEnabled: root.splitViewEnabled()
                 isTrashView: root.isTrashView
-                currentViewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
+                currentViewMode: root.paneViewMode(root.activePane)
                 currentSortBy: tabModel.activeTab ? tabModel.activeTab.sortBy : "name"
                 currentSortAscending: tabModel.activeTab ? tabModel.activeTab.sortAscending : true
 
@@ -3929,9 +3939,7 @@ ApplicationWindow {
                         root.transferToOtherPane(action === "move_other_pane", root.contextMenu.selectedPaths)
                 }
 
-                onViewModeRequested: (mode) => {
-                    if (tabModel.activeTab) tabModel.activeTab.viewMode = mode
-                }
+                onViewModeRequested: mode => root.setActivePaneViewMode(mode)
 
                 onSortRequested: (column, ascending) => root.applySortChange(column, ascending)
             }
@@ -4307,25 +4315,25 @@ ApplicationWindow {
     Shortcut {
         sequence: config.shortcutMap["grid_view"]
         enabled: !root.editingTextOverlay
-        onActivated: { if (tabModel.activeTab) tabModel.activeTab.viewMode = "grid" }
+        onActivated: root.setActivePaneViewMode("grid")
     }
 
     Shortcut {
         sequence: config.shortcutMap["miller_view"]
         enabled: !root.editingTextOverlay
-        onActivated: { if (tabModel.activeTab) tabModel.activeTab.viewMode = "miller" }
+        onActivated: root.setActivePaneViewMode("miller")
     }
 
     Shortcut {
         sequence: config.shortcutMap["compact_view"]
         enabled: !root.editingTextOverlay
-        onActivated: { if (tabModel.activeTab) tabModel.activeTab.viewMode = "compact" }
+        onActivated: root.setActivePaneViewMode("compact")
     }
 
     Shortcut {
         sequence: config.shortcutMap["detailed_view"]
         enabled: !root.editingTextOverlay
-        onActivated: { if (tabModel.activeTab) tabModel.activeTab.viewMode = "detailed" }
+        onActivated: root.setActivePaneViewMode("detailed")
     }
 
     // File operations
@@ -4922,10 +4930,8 @@ ApplicationWindow {
                 searchDateFilter: root.searchProxyForPane(activePane).dateFilter
                 searchSizeFilter: root.searchProxyForPane(activePane).sizeFilter
                 filterPanelOpen: root.paneFilterPanelOpen(activePane)
-                currentViewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
-                onViewModeRequested: (mode) => {
-                    if (tabModel.activeTab) tabModel.activeTab.viewMode = mode
-                }
+                currentViewMode: root.paneViewMode(root.activePane)
+                onViewModeRequested: mode => root.setActivePaneViewMode(mode)
                 onSidebarToggleRequested: root.toggleSidebar()
                 onBackRequested: root.goActivePaneBack()
                 onForwardRequested: root.goActivePaneForward()
@@ -5099,7 +5105,8 @@ ApplicationWindow {
                                 folderFilterEnabled: !root.paneSearchMode("primary")
                                 loadError: root.paneIsRecents("primary") || root.paneShowsSearchResults("primary")
                                     ? "" : root.paneBaseModel("primary").loadError
-                                viewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
+                                viewMode: root.paneViewMode("primary")
+                                paneActive: root.activePane === "primary"
                                 currentPath: root.panePath("primary")
                                 showComputer: root.paneIsComputer("primary")
                                 scratchpadOverlay: root.scratchpadHost
@@ -5221,7 +5228,10 @@ ApplicationWindow {
                                     folderFilterEnabled: !root.paneSearchMode("secondary")
                                     loadError: root.paneIsRecents("secondary") || root.paneShowsSearchResults("secondary")
                                         ? "" : root.paneBaseModel("secondary").loadError
-                                    viewMode: tabModel.activeTab ? tabModel.activeTab.viewMode : "grid"
+                                    viewMode: root.paneViewMode("secondary")
+                                    paneActive: root.activePane === "secondary"
+                                    millerParentListing: splitMillerParentModel
+                                    millerPreviewListing: splitMillerPreviewModel
                                     currentPath: root.panePath("secondary")
                                     showComputer: root.paneIsComputer("secondary")
                                     scratchpadOverlay: root.scratchpadHost

@@ -66,6 +66,7 @@ void TabListModel::connectTab(int row, TabModel *tab)
     });
     connect(tab, &TabModel::secondaryCurrentPathChanged, this, &TabListModel::sessionChanged);
     connect(tab, &TabModel::viewModeChanged, this, &TabListModel::sessionChanged);
+    connect(tab, &TabModel::secondaryViewModeChanged, this, &TabListModel::sessionChanged);
     connect(tab, &TabModel::splitViewEnabledChanged, this, &TabListModel::sessionChanged);
     connect(tab, &TabModel::splitOrientationChanged, this, &TabListModel::sessionChanged);
     connect(tab, &TabModel::sortChanged, this, &TabListModel::sessionChanged);
@@ -225,6 +226,7 @@ void TabListModel::closeTab(int index)
     m_closedTabs.append({
         tab->currentPath(),
         tab->viewMode(),
+        tab->secondaryViewMode(),
         tab->secondaryCurrentPath(),
         tab->sortBy(),
         tab->sortAscending(),
@@ -259,6 +261,7 @@ void TabListModel::reopenClosedTab()
     auto *tab = new TabModel(this);
     tab->navigateTo(info.path);
     tab->setViewMode(info.viewMode);
+    tab->setSecondaryViewMode(info.secondaryViewMode);
     tab->setSecondaryCurrentPath(info.secondaryPath);
     tab->setSortBy(info.sortBy);
     tab->setSortAscending(info.sortAscending);
@@ -279,6 +282,7 @@ QJsonArray TabListModel::saveSession() const
         arr.append(QJsonObject{
             {"path", tab->currentPath()},
             {"viewMode", tab->viewMode()},
+            {"secondaryViewMode", tab->secondaryViewMode()},
             {"splitViewEnabled", tab->splitViewEnabled()},
             {"splitOrientation", tab->splitOrientation()},
             {"secondaryPath", tab->secondaryCurrentPath()},
@@ -306,6 +310,7 @@ void TabListModel::restoreSession(const QJsonArray &tabs, int activeIdx)
         const QString secondary = sessionLocation(obj.value("secondaryPath").toString(primary));
         tab->navigateTo(primary);
         tab->setViewMode(obj.value("viewMode").toString(m_defaultViewMode));
+        tab->setSecondaryViewMode(obj.value("secondaryViewMode").toString());
         tab->setSplitViewEnabled(obj.value("splitViewEnabled").toBool(false));
         tab->setSplitOrientation(obj.value("splitOrientation").toString());
         tab->setSecondaryCurrentPath(secondary);

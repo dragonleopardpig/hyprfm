@@ -6,7 +6,10 @@ Item {
 
     // "grid" | "detailed" | "miller" | "compact"
     property string viewMode: "grid"
+    property bool paneActive: true
     property var fileModel: null
+    property var millerParentListing: null
+    property var millerPreviewListing: null
     property var folderFilterModel: null
     property bool folderFilterEnabled: true
     property bool folderFilterOpen: false
@@ -391,6 +394,9 @@ Item {
         active: root.viewMode === "miller" || item !== null
         sourceComponent: Component {
             FileMillerView {
+                paneActive: root.paneActive
+                parentListing: root.millerParentListing || millerParentModel
+                previewListing: root.millerPreviewListing || millerPreviewModel
                 editingFolderFilter: root.editingFolderFilter
                 scratchpadOpen: root.scratchpadOverlay === scratchpadHost
                 property bool zoomReady: false

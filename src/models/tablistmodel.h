@@ -62,6 +62,7 @@ private:
     struct ClosedTabInfo {
         QString path;
         QString viewMode;
+        QString secondaryViewMode;
         QString secondaryPath;
         QString sortBy;
         bool sortAscending = true;

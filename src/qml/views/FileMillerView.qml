@@ -9,6 +9,9 @@ FocusScope {
     Accessible.name: "Miller columns view"
 
     property var fileModel: null
+    property var parentListing: millerParentModel
+    property var previewListing: millerPreviewModel
+    property bool paneActive: true
     property bool editingFolderFilter: false
     property bool scratchpadOpen: false
     readonly property alias scratchpadHost: previewColumn
@@ -137,14 +140,7 @@ FocusScope {
     readonly property int millerIconSize: Math.round(rowHeight * 0.571)  // 16 at default 28
 
     function syncParentModel() {
-        if (!visible)
-            return
-
-        if (parentPath) {
-            millerParentModel.setRootPath(parentPath)
-        } else {
-            millerParentModel.setRootPath("")
-        }
+        parentListing?.setRootPath(visible ? parentPath : "")
     }
 
     onCurrentPathChanged: {
@@ -192,7 +188,7 @@ FocusScope {
     }
 
     function ensureCurrentColumnFocus() {
-        if (!root.visible || !root.fileModel || root.editingFolderFilter || root.scratchpadOpen || sourceEditor.active) return
+        if (!root.visible || !root.paneActive || !root.fileModel || root.editingFolderFilter || root.scratchpadOpen || sourceEditor.active) return
         currentColumn.forceActiveFocus()
         if (currentColumn.cursorIndex >= 0) {
             currentColumn.positionViewAtIndex(currentColumn.cursorIndex, ListView.Contain)
@@ -212,15 +208,16 @@ FocusScope {
     }
 
     onVisibleChanged: {
-        if (!visible)
-            return
         syncParentModel()
-        Qt.callLater(root.ensureCurrentColumnFocus)
+        if (visible)
+            Qt.callLater(root.ensureCurrentColumnFocus)
     }
 
     Component.onCompleted: {
-        if (visible)
+        if (visible) {
+            syncParentModel()
             Qt.callLater(root.ensureCurrentColumnFocus)
+        }
     }
 
     function enterDirectory(dirPath) {
@@ -238,7 +235,7 @@ FocusScope {
 
     function updatePreview() {
         if (!visible) {
-            millerPreviewModel.setRootPath("")
+            previewListing.setRootPath("")
             previewColumn.previewIsDir = false
             previewColumn.previewFilePath = ""
             return
@@ -247,7 +244,7 @@ FocusScope {
         var idx = currentColumn.cursorIndex >= 0 ? currentColumn.cursorIndex
             : (currentColumn.selectedIndices.length > 0 ? currentColumn.selectedIndices[currentColumn.selectedIndices.length - 1] : -1)
         if (idx < 0 || !fileModel) {
-            millerPreviewModel.setRootPath("")
+            previewListing.setRootPath("")
             previewColumn.previewIsDir = false
             previewColumn.previewFilePath = ""
             return
@@ -261,9 +258,9 @@ FocusScope {
         previewColumn.previewIsDir = isDir
         previewColumn.previewFilePath = fp
         if (isDir) {
-            millerPreviewModel.setRootPath(fp)
+            previewListing.setRootPath(fp)
         } else {
-            millerPreviewModel.setRootPath("")
+            previewListing.setRootPath("")
         }
     }
 
@@ -279,7 +276,7 @@ FocusScope {
             clip: true
             reuseItems: true
             cacheBuffer: 512
-            model: millerParentModel
+            model: root.parentListing
             focus: false
             boundsBehavior: Flickable.StopAtBounds
             keyNavigationEnabled: false
@@ -289,11 +286,12 @@ FocusScope {
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             function pathForRow(row) {
-                if (!millerParentModel || row < 0)
+                const listing = root.parentListing
+                if (!listing || row < 0)
                     return ""
-                if (millerParentModel.filePath)
-                    return millerParentModel.filePath(row)
-                return millerParentModel.data(millerParentModel.index(row, 0), 258) || ""
+                if (listing.filePath)
+                    return listing.filePath(row)
+                return listing.data(listing.index(row, 0), 258) || ""
             }
 
             function rowForPath(path) {
@@ -333,7 +331,7 @@ FocusScope {
             }
 
             Connections {
-                target: millerParentModel
+                target: root.parentListing
                 ignoreUnknownSignals: true
 
                 function onModelReset() {
@@ -1520,7 +1518,7 @@ FocusScope {
                         id: previewDirList
                         anchors.fill: parent
                         visible: previewColumn.previewIsDir
-                        model: millerPreviewModel
+                        model: root.previewListing
                         clip: true
                         reuseItems: true
                         cacheBuffer: 256

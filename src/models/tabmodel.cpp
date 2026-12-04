@@ -92,6 +92,7 @@ QString TabModel::title() const
 }
 
 QString TabModel::viewMode() const { return m_viewMode; }
+QString TabModel::secondaryViewMode() const { return m_secondaryViewMode; }
 bool TabModel::canGoBack() const { return !m_backStack.isEmpty(); }
 bool TabModel::canGoForward() const { return !m_forwardStack.isEmpty(); }
 bool TabModel::splitViewEnabled() const { return m_splitViewEnabled; }
@@ -128,10 +129,22 @@ void TabModel::setViewMode(const QString &mode)
     }
 }
 
+void TabModel::setSecondaryViewMode(const QString &mode)
+{
+    const QString normalized = mode.isEmpty() ? QString() : normalizeViewMode(mode);
+    if (m_secondaryViewMode != normalized) {
+        m_secondaryViewMode = normalized;
+        emit secondaryViewModeChanged();
+    }
+}
+
 void TabModel::setSplitViewEnabled(bool enabled)
 {
     if (m_splitViewEnabled == enabled)
         return;
+
+    if (enabled && m_secondaryViewMode.isEmpty())
+        setSecondaryViewMode(m_viewMode);
 
     if (enabled && !m_secondaryInitialized) {
         m_secondaryCurrentPath = m_currentPath;
