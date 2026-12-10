@@ -132,6 +132,7 @@ list(APPEND hyprfm_qml_module_args
         qml/views/FileMillerView.qml
         qml/views/KineticWheelScroller.qml
         qml/components/ContextMenu.qml
+        qml/components/SortOrder.js
         qml/components/BulkRenameDialog.qml
         qml/components/ArchivePasswordDialog.qml
         qml/components/UnlockDeviceDialog.qml

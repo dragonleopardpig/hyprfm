@@ -6,6 +6,7 @@ import QtQuick.Shapes
 import QtQuick.Window
 import HyprFM
 import "components" as Components
+import "components/SortOrder.js" as SortOrder
 import Quill as Q
 
 ApplicationWindow {
@@ -3983,13 +3984,13 @@ ApplicationWindow {
                 currentSortBy: tabModel.activeTab ? tabModel.activeTab.sortBy : "name"
                 currentSortAscending: tabModel.activeTab ? tabModel.activeTab.sortAscending : true
                 customItems: [
-                    { text: qsTr("Name"), action: "sort_name", checked: currentSortBy === "name" },
-                    { text: qsTr("Size"), action: "sort_size", checked: currentSortBy === "size" },
-                    { text: qsTr("Date Modified"), action: "sort_modified", checked: currentSortBy === "modified" },
-                    { text: qsTr("Type"), action: "sort_type", checked: currentSortBy === "type" },
+                    { text: SortOrder.columnLabel("name"), action: "sort_name", checked: currentSortBy === "name" },
+                    { text: SortOrder.columnLabel("size"), action: "sort_size", checked: currentSortBy === "size" },
+                    { text: SortOrder.columnLabel("modified"), action: "sort_modified", checked: currentSortBy === "modified" },
+                    { text: SortOrder.columnLabel("type"), action: "sort_type", checked: currentSortBy === "type" },
                     { separator: true },
-                    { text: qsTr("Ascending"), action: "sort_asc", checked: currentSortAscending, icon: "ChevronUp" },
-                    { text: qsTr("Descending"), action: "sort_desc", checked: !currentSortAscending, icon: "ChevronDown" }
+                    { text: SortOrder.directionLabel(currentSortBy, true), action: "sort_asc", checked: currentSortAscending, icon: "ChevronUp" },
+                    { text: SortOrder.directionLabel(currentSortBy, false), action: "sort_desc", checked: !currentSortAscending, icon: "ChevronDown" }
                 ]
                 onSortRequested: (column, ascending) => root.applySortChange(column, ascending)
             }

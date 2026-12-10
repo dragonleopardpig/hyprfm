@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
 import HyprFM
+import "SortOrder.js" as SortOrder
 
 // Custom context menu — Hyprland compositor handles blur via windowrule
 Item {
@@ -864,8 +865,8 @@ Item {
                     { text: "Date Modified", shortcut: "", action: "sort_modified", checked: currentSortBy === "modified" },
                     { text: "Type", shortcut: "", action: "sort_type", checked: currentSortBy === "type" },
                     { separator: true },
-                    { text: "Ascending", shortcut: "", action: "sort_asc", checked: currentSortAscending, icon: "ChevronUp" },
-                    { text: "Descending", shortcut: "", action: "sort_desc", checked: !currentSortAscending, icon: "ChevronDown" }
+                    { text: SortOrder.directionLabel(currentSortBy, true), shortcut: "", action: "sort_asc", checked: currentSortAscending, icon: "ChevronUp" },
+                    { text: SortOrder.directionLabel(currentSortBy, false), shortcut: "", action: "sort_desc", checked: !currentSortAscending, icon: "ChevronDown" }
                 ]
             })
             if (!isTrashView) {

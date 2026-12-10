@@ -2974,20 +2974,27 @@ private slots:
         QTRY_COMPARE(tab->sortBy(), QStringLiteral("size"));
         QTRY_COMPARE(order(parentModel), sizeOrder);
         // The button says what the order is now.
-        QTRY_COMPARE(button->property("tooltip").toString(), QStringLiteral("Sort by Size, ascending"));
+        QTRY_COMPARE(button->property("tooltip").toString(), QStringLiteral("Sorted by Size: Largest first"));
 
-        // Descending, from the same button.
+        // The direction is named by what it shows: for Size, "ascending"
+        // (the model's QDir order) is largest first, which a bare
+        // "Ascending" never said. The other way round, from the same button.
         QTRY_VERIFY(!menu->isVisible());
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
         QTRY_VERIFY(menu->isVisible());
-        QTRY_VERIFY(App::findText(menu, QStringLiteral("Descending")));
+        QTRY_VERIFY(App::findText(menu, QStringLiteral("Smallest first")));
+        QVERIFY(App::findText(menu, QStringLiteral("Largest first")));
+        QVERIFY(!App::findText(menu, QStringLiteral("Descending")));
         QTRY_VERIFY(App::menuSettled(menu));
         QTest::mouseClick(app.window, Qt::LeftButton, {},
-                          app.center(App::findText(menu, QStringLiteral("Descending"))));
+                          app.center(App::findText(menu, QStringLiteral("Smallest first"))));
         QTRY_COMPARE(tab->sortAscending(), false);
         bySize.sortByColumn(QStringLiteral("size"), false);
         QTRY_COMPARE(bySize.rowCount(), 4);
         QTRY_COMPARE(order(parentModel), order(&bySize));
+        // Independent ruler for the words: smallest first really is smallest first.
+        QCOMPARE(order(parentModel), QStringList({"current", "b_small.txt", "c_mid.txt", "a_big.txt"}));
+        QTRY_COMPARE(button->property("tooltip").toString(), QStringLiteral("Sorted by Size: Smallest first"));
     }
 
     // In the Miller view only the current column had a context menu: a
@@ -3066,6 +3073,68 @@ private slots:
         QTRY_COMPARE(QGuiApplication::clipboard()->text(), root + "/current/sub/deep.txt");
         // The pane stayed where it was.
         QCOMPARE(tab->currentPath(), root + "/current");
+    }
+
+    // The other places that name a sort direction use the same words: the
+    // right-click Sort By submenu and the Settings default (an "Ascending
+    // order" switch until 12-10).
+    void testSortDirectionsAreNamedByWhatTheyShow()
+    {
+        App app;
+        QVERIFY(app.load());
+        auto *tab = app.tabModel->activeTab();
+        tab->navigateTo(app.home.path());
+
+        auto sortSubmenu = [&]() {
+            QStringList texts;
+            QQuickItem *menu = app.item("contextMenu");
+            if (!menu)
+                return texts;
+            for (const QVariant &entry : menu->property("menuModel").toList()) {
+                const QVariantMap item = entry.toMap();
+                if (item.value("action").toString() != QLatin1String("sort_toggle"))
+                    continue;
+                for (const QVariant &sub : item.value("submenuItems").toList())
+                    texts << sub.toMap().value("text").toString();
+            }
+            return texts;
+        };
+        const QList<QPair<QString, QStringList>> expected = {
+            {QStringLiteral("name"), {QStringLiteral("A to Z"), QStringLiteral("Z to A")}},
+            {QStringLiteral("size"), {QStringLiteral("Largest first"), QStringLiteral("Smallest first")}},
+            {QStringLiteral("modified"), {QStringLiteral("Newest first"), QStringLiteral("Oldest first")}},
+            {QStringLiteral("type"), {QStringLiteral("A to Z"), QStringLiteral("Z to A")}},
+        };
+        for (const auto &[column, words] : expected) {
+            tab->setSortBy(column);
+            QVERIFY(QMetaObject::invokeMethod(app.window, "showContextMenuForPane",
+                                              Q_ARG(QVariant, QStringLiteral("primary")), Q_ARG(QVariant, QString()),
+                                              Q_ARG(QVariant, true), Q_ARG(QVariant, QVariant::fromValue(QPointF(300, 300)))));
+            QTRY_VERIFY(app.item("contextMenu") && app.item("contextMenu")->isVisible());
+            const QStringList texts = sortSubmenu();
+            QVERIFY2(texts.contains(words.at(0)) && texts.contains(words.at(1)),
+                     qPrintable(column + ": " + texts.join(", ")));
+            QVERIFY(!texts.contains(QStringLiteral("Ascending")));
+            QVERIFY(QMetaObject::invokeMethod(app.item("contextMenu"), "close"));
+            QTRY_VERIFY(!app.item("contextMenu")->isVisible());
+        }
+
+        QVERIFY(QMetaObject::invokeMethod(app.window, "openSettingsPanel"));
+        QObject *panel = app.window->findChild<QObject *>(QStringLiteral("settingsPanel"));
+        QVERIFY(panel);
+        QVERIFY(QMetaObject::invokeMethod(panel, "showSection", Q_ARG(QVariant, 1)));   // Layout: Sorting
+        auto *panelWindow = qobject_cast<QQuickWindow *>(panel);
+        QVERIFY(panelWindow);
+        QTRY_VERIFY(App::findItem(panelWindow->contentItem(), QStringLiteral("defaultSortOrderDropdown")));
+        QQuickItem *order = App::findItem(panelWindow->contentItem(), QStringLiteral("defaultSortOrderDropdown"));
+        panel->setProperty("draftSortBy", QStringLiteral("size"));
+        QTRY_COMPARE(order->property("model").toStringList(),
+                     QStringList({QStringLiteral("Largest first"), QStringLiteral("Smallest first")}));
+        panel->setProperty("draftSortBy", QStringLiteral("modified"));
+        QTRY_COMPARE(order->property("model").toStringList(),
+                     QStringList({QStringLiteral("Newest first"), QStringLiteral("Oldest first")}));
+        panel->setProperty("draftSortAscending", false);
+        QTRY_COMPARE(order->property("currentIndex").toInt(), 1);
     }
 
     // Mount on a locked LUKS / BitLocker drive used to end in an error toast

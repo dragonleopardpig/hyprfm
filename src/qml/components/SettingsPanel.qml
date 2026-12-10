@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Window
 import HyprFM
+import "SortOrder.js" as SortOrder
 import Quill as Q
 
 Window {
@@ -1167,12 +1168,18 @@ Window {
                 }
             }
 
-            Q.Toggle {
+            // Named by what the order shows for the default sort ("Largest
+            // first"); it was an "Ascending order" switch, and ascending by
+            // size puts the largest files first.
+            Q.Dropdown {
+                objectName: "defaultSortOrderDropdown"
                 Layout.fillWidth: true
-                label: "Ascending order"
-                checked: root.draftSortAscending
-                onToggled: (value) => {
-                    root.draftSortAscending = value
+                label: "Default order"
+                model: [SortOrder.directionLabel(root.draftSortBy, true),
+                        SortOrder.directionLabel(root.draftSortBy, false)]
+                currentIndex: root.draftSortAscending ? 0 : 1
+                onSelected: (index, _) => {
+                    root.draftSortAscending = index === 0
                     root.applySettingsNow()
                 }
             }

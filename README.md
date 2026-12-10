@@ -75,7 +75,7 @@ HyprFM is a Qt6/QML file manager designed to feel native on Hyprland: lightweigh
 - **Detailed view** with sortable columns, image/video thumbnails, and folder item counts
 - **Compact view** (`Ctrl+4`): small icons beside filenames, arranged in columns that fill downwards and scroll sideways
 - **Miller columns** (`Ctrl+2`): parent · current · live preview, the macOS Finder favorite. Right-click works in all three columns: an entry of the parent column, or of a folder listed in the preview column, gets the menu for that entry alone
-- **Sort button** in the toolbar (beside the view switcher) for every view: Name, Size, Date Modified or Type, ascending or descending. In Miller columns it sorts all three columns; the arrow on the button shows the direction
+- **Sort button** in the toolbar (beside the view switcher) for every view: Name, Size, Date Modified or Type, and the order named by what it shows: A to Z / Z to A, Largest first / Smallest first, Newest first / Oldest first (the same words in the right-click Sort By menu and in Settings → Layout → Default order). In Miller columns it sorts all three columns; the arrow on the button shows the direction
 - **Image and video thumbnails** in detailed and Miller views
 - **Quick preview** (`Space`): full-screen overlay for images, video (poster frame), PDFs, e-books and comics (EPUB, MOBI, AZW/AZW3, FB2, CBZ/CBT, XPS/OXPS, DjVu), text, Markdown and HTML, with a metadata sidebar
 - **Source view & inline editing** switches between the rendered preview and literal source for Markdown, HTML, SVG, CSV, TSV and JSON, and lets you edit local text and source files directly in both quick preview and the Miller preview pane (`Edit`, `Ctrl+S` to save, `Esc` to close with an unsaved-changes prompt).
@@ -442,7 +442,7 @@ show_hidden = false
 builtin_terminal = false       # Open in Terminal uses the F4 panel instead of $TERMINAL
 dependency_startup_check = true # warn on startup when a required tool is missing
 sort_by = "name"               # name | size | modified | type
-sort_ascending = true
+sort_ascending = true          # true = A to Z, largest first, newest first
 remember_sort_per_folder = true
 
 [sidebar]

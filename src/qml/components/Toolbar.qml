@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import HyprFM
+import "SortOrder.js" as SortOrder
 
 Rectangle {
     id: root
@@ -366,11 +367,6 @@ Rectangle {
                 HoverRect {
                     id: sortButton
                     objectName: "sortButton"
-                    readonly property var sortNames: ({
-                        name: qsTr("Name"), size: qsTr("Size"),
-                        modified: qsTr("Date Modified"), type: qsTr("Type")
-                    })
-                    readonly property string sortName: sortNames[root.currentSortBy] || sortNames.name
                     visible: !root.searchMode && !root.filePickerMode
                     Layout.preferredWidth: visible ? Theme.controlSize + 14 : 0
                     Layout.preferredHeight: Theme.controlSize
@@ -382,8 +378,9 @@ Rectangle {
                     color: root.sortMenuOpen
                         ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, hovered ? 0.34 : 0.26)
                         : (hovered ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.1) : "transparent")
-                    readonly property string sortDescription: qsTr("Sort by %1, %2").arg(sortName)
-                        .arg(root.currentSortAscending ? qsTr("ascending") : qsTr("descending"))
+                    readonly property string sortDescription: qsTr("Sorted by %1: %2")
+                        .arg(SortOrder.columnLabel(root.currentSortBy))
+                        .arg(SortOrder.directionLabel(root.currentSortBy, root.currentSortAscending))
                     tooltip: root.sortMenuOpen ? "" : sortDescription
                     Accessible.name: sortDescription
                     function openMenu() {
