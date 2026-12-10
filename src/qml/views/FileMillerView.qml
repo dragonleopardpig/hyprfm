@@ -40,10 +40,11 @@ FocusScope {
     signal transferRequested(var paths, string destinationPath, bool moveOperation)
 
     // Track which folder in parent column leads to currentPath
-    readonly property string parentPath: {
-        if (!currentPath || currentPath === "/") return ""
-        var parent = fileOps.parentPath(currentPath)
-        return parent === currentPath ? "" : parent
+    readonly property string parentPath: parentOf(currentPath)
+    function parentOf(path) {
+        if (!path || path === "/") return ""
+        var parent = fileOps.parentPath(path)
+        return parent === path ? "" : parent
     }
 
     readonly property string currentDirName: currentPath ? fileOps.displayNameForPath(currentPath) : ""
@@ -143,7 +144,12 @@ FocusScope {
     readonly property int millerIconSize: Math.round(rowHeight * 0.571)  // 16 at default 28
 
     function syncParentModel() {
-        parentListing?.setRootPath(visible ? parentPath : "")
+        // Worked out from currentPath here, not read from parentPath: in
+        // onCurrentPathChanged that binding can still hold the previous
+        // folder's parent, and the left column then listed the folder one
+        // level too high after every step (since 063bda8 stopped Main.qml
+        // setting it too).
+        parentListing?.setRootPath(visible ? parentOf(currentPath) : "")
     }
 
     onCurrentPathChanged: {
@@ -234,6 +240,19 @@ FocusScope {
             currentColumn.pendingFocusReveal = true
             root.fileActivated(parentPath, true)
         }
+    }
+
+    // A click on an entry of the folder listed in the preview column moves one
+    // column right: that folder becomes the current column with the entry
+    // selected, so its contents (or its preview) now show on the right. The
+    // same pendingFocusPath hand-over goUp() uses, the other way round.
+    function revealPreviewEntry(entryPath) {
+        var folder = previewColumn.previewFilePath
+        if (!previewColumn.previewIsDir || !folder || !entryPath)
+            return
+        currentColumn.pendingFocusPath = entryPath
+        currentColumn.pendingFocusReveal = true
+        root.fileActivated(folder, true)
     }
 
     function updatePreview() {
@@ -1550,13 +1569,30 @@ FocusScope {
                             required property bool isDir
                             required property string fileIconName
 
-                            // Right button only: a left press still flicks the list.
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.leftMargin: 2
+                                anchors.rightMargin: 2
+                                radius: Theme.radiusSmall
+                                color: previewDirMa.containsMouse
+                                    ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.05)
+                                    : "transparent"
+                            }
+
+                            // Left click: move one column right onto this entry
+                            // (it used to do nothing). Right click: its menu.
+                            // A drag still flicks the list.
                             MouseArea {
                                 id: previewDirMa
                                 anchors.fill: parent
-                                acceptedButtons: Qt.RightButton
+                                hoverEnabled: true
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 onClicked: (mouse) => {
                                     root.interactionStarted()
+                                    if (mouse.button === Qt.LeftButton) {
+                                        root.revealPreviewEntry(previewDirDelegate.filePath)
+                                        return
+                                    }
                                     var mp = previewDirMa.mapToItem(null, mouse.x, mouse.y)
                                     root.sideContextMenuRequested(previewDirDelegate.filePath,
                                                                   previewDirDelegate.isDir, Qt.point(mp.x, mp.y))

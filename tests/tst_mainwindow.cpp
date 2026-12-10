@@ -2997,6 +2997,25 @@ private slots:
         QTRY_COMPARE(button->property("tooltip").toString(), QStringLiteral("Sorted by Size: Smallest first"));
     }
 
+    // The delegate showing `path` in the Miller list `listName`, or null.
+    static QQuickItem *listRow(App &app, const QString &listName, const QString &path)
+    {
+        QQuickItem *list = app.item(listName);
+        if (!list || !list->isVisible())
+            return nullptr;
+        auto *model = list->property("model").value<FileSystemModel *>();
+        if (!model)
+            return nullptr;
+        for (int row = 0; row < model->rowCount(); ++row) {
+            if (model->filePath(row) != path)
+                continue;
+            QQuickItem *item = nullptr;
+            QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row));
+            return item;
+        }
+        return nullptr;
+    }
+
     // In the Miller view only the current column had a context menu: a
     // right-click in the parent or preview column did nothing. Each entry
     // there now has its own menu, acting on that entry alone, not on what the
@@ -3017,21 +3036,8 @@ private slots:
         tab->navigateTo(root + "/current");
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(app.item("viewModeButton_miller")));
 
-        auto rowItem = [&](const QString &listName, const QString &path) -> QQuickItem * {
-            QQuickItem *list = app.item(listName);
-            if (!list || !list->isVisible())
-                return nullptr;
-            auto *model = list->property("model").value<FileSystemModel *>();
-            if (!model)
-                return nullptr;
-            for (int row = 0; row < model->rowCount(); ++row) {
-                if (model->filePath(row) != path)
-                    continue;
-                QQuickItem *item = nullptr;
-                QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row));
-                return item;
-            }
-            return nullptr;
+        auto rowItem = [&](const QString &listName, const QString &path) {
+            return listRow(app, listName, path);
         };
 
         // Two files selected in the current column...
@@ -3135,6 +3141,92 @@ private slots:
                      QStringList({QStringLiteral("Newest first"), QStringLiteral("Oldest first")}));
         panel->setProperty("draftSortAscending", false);
         QTRY_COMPARE(order->property("currentIndex").toInt(), 1);
+    }
+
+    // Since 063bda8 (12-04) the Miller left column listed the folder one
+    // level too high after every step: it read the view's parentPath binding
+    // before that binding had caught up with the new folder.
+    void testMillerLeftColumnFollowsEveryStep()
+    {
+        App app;
+        QVERIFY(app.load());
+        const QString root = app.home.path() + "/steps";
+        QDir().mkpath(root + "/sub/deeper");
+        auto *tab = app.tabModel->activeTab();
+        tab->navigateTo(root);
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(app.item("viewModeButton_miller")));
+        QQuickItem *parentList = app.item("millerParentColumn");
+        QVERIFY(parentList);
+        auto *parentModel = parentList->property("model").value<FileSystemModel *>();
+        QVERIFY(parentModel);
+        QTRY_COMPARE(parentModel->property("rootPath").toString(), app.home.path());
+
+        // Into "sub" by double-click: the left column lists "steps".
+        QTRY_VERIFY(listRow(app, "millerCurrentColumn", root + "/sub"));
+        QTest::mouseDClick(app.window, Qt::LeftButton, {}, app.center(listRow(app, "millerCurrentColumn", root + "/sub")));
+        QTRY_COMPARE(tab->currentPath(), root + "/sub");
+        QTRY_COMPARE(parentModel->property("rootPath").toString(), root);
+        QTRY_VERIFY(listRow(app, "millerParentColumn", root + "/sub"));
+
+        // Into "deeper" by Enter: the left column lists "sub".
+        QTRY_VERIFY(listRow(app, "millerCurrentColumn", root + "/sub/deeper"));
+        QTest::mouseClick(app.window, Qt::LeftButton, {},
+                          app.center(listRow(app, "millerCurrentColumn", root + "/sub/deeper")));
+        QTest::keyClick(app.window, Qt::Key_Return);
+        QTRY_COMPARE(tab->currentPath(), root + "/sub/deeper");
+        QTRY_COMPARE(parentModel->property("rootPath").toString(), root + "/sub");
+
+        // Back up with the Left arrow: "steps" again.
+        QTest::keyClick(app.window, Qt::Key_Left);
+        QTRY_COMPARE(tab->currentPath(), root + "/sub");
+        QTRY_COMPARE(parentModel->property("rootPath").toString(), root);
+    }
+
+    // A left click on an entry listed in the Miller preview column did
+    // nothing. It now moves one column right: the previewed folder becomes
+    // the current column with that entry selected.
+    void testMillerPreviewEntryClickMovesOneColumnRight()
+    {
+        App app;
+        QVERIFY(app.load());
+        const QString root = app.home.path() + "/stepright";
+        QDir().mkpath(root + "/sub/deeper");
+        for (const QString &file : {root + "/sub/deep.txt", root + "/sub/deeper/bottom.txt"}) {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        auto *tab = app.tabModel->activeTab();
+        tab->navigateTo(root);
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(app.item("viewModeButton_miller")));
+
+        auto selected = [&]() {
+            QVariant paths;
+            QMetaObject::invokeMethod(app.window, "getSelectedPaths", Q_RETURN_ARG(QVariant, paths),
+                                      Q_ARG(QVariant, QStringLiteral("primary")));
+            return paths.toStringList();
+        };
+
+        // "sub" chosen in the current column: its entries show on the right.
+        QTRY_VERIFY(listRow(app, "millerCurrentColumn", root + "/sub"));
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(listRow(app, "millerCurrentColumn", root + "/sub")));
+        QTRY_VERIFY(listRow(app, "millerPreviewDirList", root + "/sub/deeper"));
+
+        // Clicking the folder "deeper" there: "sub" is now the current
+        // column, "deeper" selected, and deeper's contents on the right.
+        QTest::mouseClick(app.window, Qt::LeftButton, {},
+                          app.center(listRow(app, "millerPreviewDirList", root + "/sub/deeper")));
+        QTRY_COMPARE(tab->currentPath(), root + "/sub");
+        QTRY_COMPARE(selected(), QStringList{root + "/sub/deeper"});
+        QTRY_VERIFY(listRow(app, "millerPreviewDirList", root + "/sub/deeper/bottom.txt"));
+        QTRY_VERIFY(listRow(app, "millerParentColumn", root + "/sub"));
+
+        // Clicking a file there: "deeper" is current, the file selected and
+        // previewed (no longer a folder listing).
+        QTest::mouseClick(app.window, Qt::LeftButton, {},
+                          app.center(listRow(app, "millerPreviewDirList", root + "/sub/deeper/bottom.txt")));
+        QTRY_COMPARE(tab->currentPath(), root + "/sub/deeper");
+        QTRY_COMPARE(selected(), QStringList{root + "/sub/deeper/bottom.txt"});
+        QTRY_VERIFY(!app.item("millerPreviewDirList")->isVisible());
     }
 
     // Mount on a locked LUKS / BitLocker drive used to end in an error toast
