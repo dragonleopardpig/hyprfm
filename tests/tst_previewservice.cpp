@@ -556,6 +556,31 @@ private slots:
         }
     }
 
+    // A lone compressed file ("notes.txt.gz") holds one file, and the
+    // preview says which. It read "Unsupported archive format" while the
+    // context menu offered to extract it.
+    void testLoneCompressedFilePreviewsItsOneFile_data()
+    {
+        QTest::addColumn<QString>("fileName");
+        QTest::addColumn<QString>("inside");
+        QTest::newRow("gz") << "notes.txt.gz" << "notes.txt";
+        QTest::newRow("xz") << "data.csv.xz" << "data.csv";
+        QTest::newRow("bz2") << "dump.sql.bz2" << "dump.sql";
+        QTest::newRow("zst") << "image.raw.zst" << "image.raw";
+    }
+
+    void testLoneCompressedFilePreviewsItsOneFile()
+    {
+        QFETCH(QString, fileName);
+        QFETCH(QString, inside);
+        PreviewService service;
+        const QVariantMap preview = service.loadArchivePreview(QStringLiteral("/nowhere/") + fileName);
+        QVERIFY2(preview.value("error").toString().isEmpty(),
+                 qPrintable(preview.value("error").toString()));
+        QCOMPARE(preview.value("entries").toStringList(), QStringList{inside});
+        QCOMPARE(preview.value("count").toInt(), 1);
+    }
+
     void testImagePreviewSupport()
     {
         PreviewService service;

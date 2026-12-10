@@ -1013,6 +1013,7 @@ enum class ArchiveKind {
     Gz,
     Xz,
     Bz2,
+    Zst,
     SevenZip,
     Rar,
 };
@@ -1042,6 +1043,8 @@ ArchiveKind archiveKindForPath(const QString &path)
         return ArchiveKind::Xz;
     if (lower.endsWith(QStringLiteral(".bz2")))
         return ArchiveKind::Bz2;
+    if (lower.endsWith(QLatin1String(".zst")))
+        return ArchiveKind::Zst;
     return ArchiveKind::None;
 }
 
@@ -1063,11 +1066,42 @@ QString missingArchiveToolMessage(const QString &archivePath)
         .arg(suffix.isEmpty() ? QStringLiteral("archive") : suffix);
 }
 
+// A lone compressed file ("notes.txt.gz") holds one stream, not a tree: its
+// name is the compressed file's minus the compression suffix.
+QString decompressedFileName(const QString &archivePath)
+{
+    QString name = QFileInfo(archivePath).fileName();
+    static const QStringList suffixes = {QStringLiteral(".gz"), QStringLiteral(".xz"),
+                                         QStringLiteral(".bz2"), QStringLiteral(".zst")};
+    for (const QString &suffix : suffixes) {
+        if (name.endsWith(suffix, Qt::CaseInsensitive)) {
+            name.chop(suffix.size());
+            break;
+        }
+    }
+    return name.isEmpty() ? QStringLiteral("decompressed") : name;
+}
+
+// `*streamsToStdout` is set for the lone compressed files: their tool writes
+// the stream to stdout, and the caller sends it to a file in `destination`.
+// gunzip -k used to decompress next to the archive whatever the destination
+// was, so "Extract to New Folder" made a folder named like the output file
+// and then failed to write the file over it.
 bool archiveExtractCommand(const QString &archivePath, const QString &destination,
                            const QString &password,
-                           QString *program, QStringList *args)
+                           QString *program, QStringList *args,
+                           bool *streamsToStdout = nullptr)
 {
     const QString pass = effectiveArchivePassword(password);
+    if (streamsToStdout)
+        *streamsToStdout = false;
+    const auto stream = [&](const QString &tool) {
+        *program = tool;
+        *args = {QStringLiteral("-d"), QStringLiteral("-c"), archivePath};
+        if (streamsToStdout)
+            *streamsToStdout = true;
+        return true;
+    };
 
     switch (archiveKindForPath(archivePath)) {
     case ArchiveKind::Zip:
@@ -1097,17 +1131,13 @@ bool archiveExtractCommand(const QString &archivePath, const QString &destinatio
         *args = {QStringLiteral("-xf"), archivePath, QStringLiteral("-C"), destination};
         return true;
     case ArchiveKind::Gz:
-        *program = QStringLiteral("gunzip");
-        *args = {QStringLiteral("-k"), archivePath};
-        return true;
+        return stream(QStringLiteral("gzip"));
     case ArchiveKind::Xz:
-        *program = QStringLiteral("unxz");
-        *args = {QStringLiteral("-k"), archivePath};
-        return true;
+        return stream(QStringLiteral("xz"));
     case ArchiveKind::Bz2:
-        *program = QStringLiteral("bunzip2");
-        *args = {QStringLiteral("-k"), archivePath};
-        return true;
+        return stream(QStringLiteral("bzip2"));
+    case ArchiveKind::Zst:
+        return stream(QStringLiteral("zstd"));
     case ArchiveKind::SevenZip:
     case ArchiveKind::Rar:
         if (!QStandardPaths::findExecutable(QStringLiteral("7z")).isEmpty()) {
@@ -1181,6 +1211,7 @@ bool archiveListCommand(const QString &archivePath, const QString &password,
     case ArchiveKind::Gz:
     case ArchiveKind::Xz:
     case ArchiveKind::Bz2:
+    case ArchiveKind::Zst:
     case ArchiveKind::None:
         return false;
     }
@@ -2790,24 +2821,6 @@ int FileOperations::extractArchive(const QString &archivePath, const QString &de
         return -1;
     }
 
-    // Add verbose flag for progress tracking
-    QStringList verboseArgs = args;
-    if (program == "tar" || program == "bsdtar")
-        verboseArgs.prepend(QStringLiteral("-v"));
-    else if (program == "unzip")
-        { /* unzip is already verbose by default */ }
-
-    // Pre-count files in archive for progress
-    QString listProg;
-    QStringList listArgs;
-    const bool canList = archiveListCommand(archivePath, password, &listProg, &listArgs);
-
-    // 7z prints no per-file lines while extracting, so track its progress by
-    // comparing the archive's total uncompressed size against the bytes that
-    // have landed in the destination folder.
-    const bool byteBased = (program == "7z");
-    static const QRegularExpression sizeLineRegex(QStringLiteral("^Size = (\\d+)$"),
-                                                  QRegularExpression::MultilineOption);
     auto processId = QSharedPointer<QAtomicInt>::create();
     auto cancelled = QSharedPointer<QAtomicInt>::create();
     auto pauseRequested = QSharedPointer<QAtomicInt>::create();
@@ -2816,132 +2829,326 @@ int FileOperations::extractArchive(const QString &archivePath, const QString &de
     // the set rather than consumed: a wrong password retries into the same
     // destination, and taking the entry on the first attempt would leave every
     // later refusal behind.
-    const bool destinationIsOurs = m_ownedExtractionDirs.contains(destination);
+    const ExtractionJob job{archivePath, destination, password,
+                            m_ownedExtractionDirs.contains(destination)};
     return startSimpleOperation(QStringLiteral("Extracting..."), {destination},
-        [program, verboseArgs, canList, listProg, listArgs, archivePath, destination,
-         processId, cancelled, pauseRequested, byteBased, destinationIsOurs,
-         this](ProgressReporter report) -> QString {
-            QProcess pr;
-            qint64 totalUnits = 0;
-            if (canList) {
-                pr.start(listProg, listArgs);
-                if (pr.waitForFinished(30000) && pr.exitCode() == 0) {
-                    const QString output = QString::fromUtf8(pr.readAllStandardOutput());
-                    if (byteBased) {
-                        QRegularExpressionMatchIterator it =
-                            sizeLineRegex.globalMatch(output);
-                        while (it.hasNext())
-                            totalUnits += it.next().captured(1).toLongLong();
-                    } else {
-                        totalUnits = output.count(QLatin1Char('\n'));
-                    }
-                }
+        [this, job, processId, cancelled, pauseRequested](ProgressReporter report) -> QString {
+            return runExtraction(job, report, processId, cancelled, pauseRequested);
+        }, processId, cancelled, pauseRequested);
+}
+
+QString FileOperations::runExtraction(const ExtractionJob &job, const ProgressReporter &report,
+                                      const QSharedPointer<QAtomicInt> &processId,
+                                      const QSharedPointer<QAtomicInt> &cancelled,
+                                      const QSharedPointer<QAtomicInt> &pauseRequested)
+{
+    const QString &archivePath = job.archive;
+    const QString &destination = job.destination;
+    QString program;
+    QStringList args;
+    bool streamsToStdout = false;
+    if (!archiveExtractCommand(archivePath, destination, job.password, &program, &args,
+                               &streamsToStdout))
+        return missingArchiveToolMessage(archivePath);
+
+    // Add verbose flag for progress tracking (unzip is verbose by default)
+    if (program == QLatin1String("tar") || program == QLatin1String("bsdtar"))
+        args.prepend(QStringLiteral("-v"));
+
+    // Pre-count files in archive for progress
+    QString listProg;
+    QStringList listArgs;
+    const bool canList = archiveListCommand(archivePath, job.password, &listProg, &listArgs);
+
+    // 7z prints no per-file lines while extracting, so track its progress by
+    // comparing the archive's total uncompressed size against the bytes that
+    // have landed in the destination folder.
+    const bool byteBased = (program == QLatin1String("7z"));
+    static const QRegularExpression sizeLineRegex(QStringLiteral("^Size = (\\d+)$"),
+                                                  QRegularExpression::MultilineOption);
+
+    // A lone compressed file decompresses into a file of its own name, never
+    // over one that is already there.
+    QString outputFile;
+    if (streamsToStdout) {
+        QDir().mkpath(destination);
+        const QString name = uniqueNameForDestination(destination,
+                                                      decompressedFileName(archivePath));
+        if (name.isEmpty())
+            return QStringLiteral("Extraction failed");
+        outputFile = joinLocation(destination, name);
+    }
+
+    QProcess pr;
+    qint64 totalUnits = 0;
+    if (canList) {
+        pr.start(listProg, listArgs);
+        if (pr.waitForFinished(30000) && pr.exitCode() == 0) {
+            const QString output = QString::fromUtf8(pr.readAllStandardOutput());
+            if (byteBased) {
+                QRegularExpressionMatchIterator it = sizeLineRegex.globalMatch(output);
+                while (it.hasNext())
+                    totalUnits += it.next().captured(1).toLongLong();
+            } else {
+                totalUnits = output.count(QLatin1Char('\n'));
             }
-            if (cancelled->loadRelaxed())
-                return QStringLiteral("Extraction failed");
-            if (totalUnits <= 0) totalUnits = 1;
+        }
+    }
+    if (cancelled->loadRelaxed())
+        return QStringLiteral("Extraction failed");
+    if (totalUnits <= 0) totalUnits = 1;
 
-            // Scale byte counters down so the (int, int) reporter never
-            // overflows even for very large archives.
-            const qint64 reportTotal = byteBased
-                ? qMax<qint64>(totalUnits >> 16, 1) : totalUnits;
-            report(0, static_cast<int>(reportTotal), {});
+    // Scale byte counters down so the (int, int) reporter never
+    // overflows even for very large archives.
+    const qint64 reportTotal = byteBased
+        ? qMax<qint64>(totalUnits >> 16, 1) : totalUnits;
+    // A stream has no size to measure against until it ends: no total.
+    report(0, streamsToStdout ? 0 : static_cast<int>(reportTotal), {});
 
-            pr.setProcessChannelMode(QProcess::MergedChannels);
-            pr.start(program, verboseArgs);
-            if (!pr.waitForStarted(5000))
-                return missingToolMessage(program);
-            processId->storeRelaxed(static_cast<int>(pr.processId()));
-            if (pauseRequested->loadRelaxed())
-                suspendProcess(processId.data());
+    if (streamsToStdout) {
+        pr.setStandardOutputFile(outputFile, QIODevice::Truncate);
+        pr.setReadChannel(QProcess::StandardError);
+    } else {
+        pr.setProcessChannelMode(QProcess::MergedChannels);
+    }
+    pr.start(program, args);
+    if (!pr.waitForStarted(5000)) {
+        if (!outputFile.isEmpty())
+            QFile::remove(outputFile);
+        return missingToolMessage(program);
+    }
+    processId->storeRelaxed(static_cast<int>(pr.processId()));
+    if (pauseRequested->loadRelaxed())
+        suspendProcess(processId.data());
 
-            QList<QByteArray> outputLines;
-            qint64 processed = 0;
-            // "Extract Here" unpacks into a folder that already holds files —
-            // the archive itself among them. Measure the growth from here, not
-            // everything the folder happens to contain, or the bar reports the
-            // whole directory against the archive's size and sails past 100%.
-            const qint64 baselineBytes = byteBased ? dirTotalBytes(destination) : 0;
-            QElapsedTimer sizeScanTimer;
-            sizeScanTimer.start();
-            while (pr.state() != QProcess::NotRunning || pr.bytesAvailable()) {
+    QList<QByteArray> outputLines;
+    qint64 processed = 0;
+    // "Extract Here" unpacks into a folder that already holds files —
+    // the archive itself among them. Measure the growth from here, not
+    // everything the folder happens to contain, or the bar reports the
+    // whole directory against the archive's size and sails past 100%.
+    const qint64 baselineBytes = byteBased ? dirTotalBytes(destination) : 0;
+    QElapsedTimer sizeScanTimer;
+    sizeScanTimer.start();
+    while (pr.state() != QProcess::NotRunning || pr.bytesAvailable()) {
+        if (cancelled->loadRelaxed())
+            break;
+        if (!pr.bytesAvailable())
+            pr.waitForReadyRead(200);
+        QByteArray chunk;
+        if (pr.bytesAvailable()) {
+            chunk = pr.read(65536);
+            outputLines.append(chunk);
+        }
+        if (byteBased) {
+            if (sizeScanTimer.elapsed() >= 250) {
+                sizeScanTimer.restart();
+                const qint64 extracted =
+                    qMax<qint64>(dirTotalBytes(destination) - baselineBytes, 0);
+                processed = qMax(processed, extracted);
+                report(static_cast<int>(processed >> 16),
+                       static_cast<int>(reportTotal), {});
+            }
+        } else if (!streamsToStdout && !chunk.isEmpty()) {
+            const int newlines = static_cast<int>(chunk.count('\n'));
+            if (newlines > 0) {
+                processed += newlines;
+                const QString tail = QString::fromUtf8(chunk);
+                const QString fileName =
+                    tail.mid(tail.lastIndexOf(QLatin1Char('\n')) + 1).trimmed();
+                report(qMin(processed, reportTotal), static_cast<int>(reportTotal),
+                       fileName);
+            }
+        }
+    }
+
+    if (cancelled->loadRelaxed() && pr.state() != QProcess::NotRunning)
+        pr.kill();
+    pr.waitForFinished(5000);
+    // Forget the pid the moment the process is gone: cancelTransfer(-1)
+    // walks every transfer, including ones whose subprocess has exited
+    // but whose cleanup has not run, and the OS recycles pids.
+    processId->storeRelaxed(0);
+    if (pr.exitStatus() != QProcess::NormalExit || pr.exitCode() != 0) {
+        QString output;
+        for (const QByteArray &line : outputLines)
+            output += QString::fromLatin1(line) + QLatin1Char('\n');
+        // A stream cut short is a truncated file, not a result.
+        if (!outputFile.isEmpty())
+            QFile::remove(outputFile);
+        // Nothing landed, and the folder only exists because we made
+        // it: leave no empty husk next to the archive.
+        if (job.destinationIsOurs && !dirHasFiles(destination))
+            QDir(destination).removeRecursively();
+        if (output.contains(QLatin1String("password"), Qt::CaseInsensitive)
+            || output.contains(QLatin1String("passphrase"), Qt::CaseInsensitive)) {
+            // Encrypted archive rejected the password; drop any cached
+            // value and ask the UI, which retries with what it gets.
+            const QString archive = archivePath;
+            const QString dest = destination;
+            QMetaObject::invokeMethod(this, [this, archive, dest]() {
+                // Read before clearing: a password that was already
+                // set and still failed is a wrong one, not a first ask.
+                const bool retry = !archivePassword(archive).isEmpty();
+                clearArchivePassword(archive);
+                emit passwordRequested(archive, dest, retry);
+            }, Qt::QueuedConnection);
+            return QStringLiteral("password required");
+        }
+        return QStringLiteral("Extraction failed");
+    }
+    // A folder we made for this archive holding nothing but the
+    // archive's own root folder is one level too deep.
+    if (job.destinationIsOurs)
+        hoistSingleRootFolder(destination);
+
+    // The archive is done with; the password goes with it. Held only
+    // for as long as it is being used, the way Ark and File Roller
+    // scope it to the archive you currently have open.
+    {
+        const QString archive = archivePath;
+        QMetaObject::invokeMethod(this, [this, archive]() {
+            clearArchivePassword(archive);
+        }, Qt::QueuedConnection);
+    }
+    return {};
+}
+
+namespace {
+// Batch progress runs in these steps per archive, so one archive's own
+// (current, total), whatever its units, becomes a share of the whole.
+constexpr qint64 kBatchStepsPerArchive = 1000;
+
+QString archiveNamesList(const QStringList &names)
+{
+    constexpr int kShown = 3;
+    if (names.size() <= kShown)
+        return names.join(QStringLiteral(", "));
+    return QStringLiteral("%1 and %2 more")
+        .arg(names.mid(0, kShown).join(QStringLiteral(", ")))
+        .arg(names.size() - kShown);
+}
+}
+
+int FileOperations::extractArchives(const QStringList &archivePaths, const QString &mode,
+                                    const QString &destination)
+{
+    QStringList archives;
+    for (const QString &path : archivePaths) {
+        if (isArchive(path) && !QFileInfo(path).isDir() && !archives.contains(path))
+            archives.append(path);
+    }
+    const bool intoOneFolder = mode == QLatin1String("to");
+    const bool newFolders = mode == QLatin1String("new_folder");
+    if (archives.isEmpty()) {
+        emit operationFinished(false, QStringLiteral("Nothing to extract: no archive selected"));
+        return -1;
+    }
+    if (intoOneFolder && destination.isEmpty()) {
+        emit operationFinished(false, QStringLiteral("No folder chosen to extract into"));
+        return -1;
+    }
+    const auto destinationFor = [&](const QString &archive) {
+        return intoOneFolder ? destination : parentLocation(normalizeLocation(archive));
+    };
+
+    // One archive: exactly what the single-archive menu entries do.
+    if (archives.size() == 1) {
+        const QString archive = archives.constFirst();
+        const QString dest = newFolders ? newExtractionFolder(archive) : destinationFor(archive);
+        if (dest.isEmpty())
+            return -1;
+        return extractArchive(archive, dest, archivePassword(archive));
+    }
+
+    QList<ExtractionJob> jobs;
+    QStringList failed;     // file names of archives that could not even start
+    QStringList changedPaths;
+    for (const QString &archive : archives) {
+        QString program;
+        QStringList args;
+        // Checked before a folder is made for it: a missing tool must not
+        // leave an empty folder behind.
+        if (!archiveExtractCommand(archive, destinationFor(archive), {}, &program, &args)) {
+            failed.append(locationFileName(archive));
+            continue;
+        }
+        ExtractionJob job;
+        job.archive = archive;
+        job.password = archivePassword(archive);
+        if (newFolders) {
+            QString error;
+            job.destination = makeExtractionFolder(archive, &error);
+            if (job.destination.isEmpty()) {
+                failed.append(locationFileName(archive));
+                continue;
+            }
+            job.destinationIsOurs = true;
+        } else {
+            job.destination = destinationFor(archive);
+        }
+        appendUniqueLocation(&changedPaths, job.destination);
+        jobs.append(job);
+    }
+    const int requested = archives.size();
+    if (jobs.isEmpty()) {
+        emit operationFinished(false,
+            QStringLiteral("Could not extract %1: no tool installed that can open them. "
+                           "Install 7z, bsdtar or tar and try again.")
+                .arg(archiveNamesList(failed)));
+        return -1;
+    }
+
+    auto processId = QSharedPointer<QAtomicInt>::create();
+    auto cancelled = QSharedPointer<QAtomicInt>::create();
+    auto pauseRequested = QSharedPointer<QAtomicInt>::create();
+    return startSimpleOperation(QStringLiteral("Extracting %1 archives...").arg(jobs.size()),
+                                changedPaths,
+        [this, jobs, failed, requested, processId, cancelled, pauseRequested](
+            ProgressReporter report) -> QString {
+            const int count = jobs.size();
+            const qint64 whole = count * kBatchStepsPerArchive;
+            QStringList failures = failed;
+            bool askedForPassword = false;
+            int reached = 0;
+            for (; reached < count; ++reached) {
                 if (cancelled->loadRelaxed())
                     break;
-                if (!pr.bytesAvailable())
-                    pr.waitForReadyRead(200);
-                QByteArray chunk;
-                if (pr.bytesAvailable()) {
-                    chunk = pr.read(65536);
-                    outputLines.append(chunk);
-                }
-                if (byteBased) {
-                    if (sizeScanTimer.elapsed() >= 250) {
-                        sizeScanTimer.restart();
-                        const qint64 extracted =
-                            qMax<qint64>(dirTotalBytes(destination) - baselineBytes, 0);
-                        processed = qMax(processed, extracted);
-                        report(static_cast<int>(processed >> 16),
-                               static_cast<int>(reportTotal), {});
-                    }
-                } else if (!chunk.isEmpty()) {
-                    const int newlines = static_cast<int>(chunk.count('\n'));
-                    if (newlines > 0) {
-                        processed += newlines;
-                        const QString tail = QString::fromUtf8(chunk);
-                        const QString fileName =
-                            tail.mid(tail.lastIndexOf(QLatin1Char('\n')) + 1).trimmed();
-                        report(qMin(processed, reportTotal), static_cast<int>(reportTotal),
-                               fileName);
-                    }
-                }
+                const ExtractionJob &job = jobs.at(reached);
+                const QString label = QStringLiteral("%1 of %2: %3")
+                    .arg(reached + 1).arg(count).arg(locationFileName(job.archive));
+                const qint64 before = reached * kBatchStepsPerArchive;
+                const ProgressReporter step =
+                    [&report, before, whole, label](int current, int total, const QString &) {
+                        const qint64 within = total > 0
+                            ? qBound<qint64>(0, qint64(current) * kBatchStepsPerArchive / total,
+                                             kBatchStepsPerArchive)
+                            : 0;
+                        report(static_cast<int>(before + within), static_cast<int>(whole), label);
+                    };
+                const QString error = runExtraction(job, step, processId, cancelled,
+                                                    pauseRequested);
+                if (error == QLatin1String("password required"))
+                    askedForPassword = true;
+                else if (!error.isEmpty() && !cancelled->loadRelaxed())
+                    failures.append(locationFileName(job.archive));
             }
-
-            if (cancelled->loadRelaxed() && pr.state() != QProcess::NotRunning)
-                pr.kill();
-            pr.waitForFinished(5000);
-            // Forget the pid the moment the process is gone: cancelTransfer(-1)
-            // walks every transfer, including ones whose subprocess has exited
-            // but whose cleanup has not run, and the OS recycles pids.
-            processId->storeRelaxed(0);
-            if (pr.exitCode() != 0) {
-                QString output;
-                for (const QByteArray &line : outputLines)
-                    output += QString::fromLatin1(line) + QLatin1Char('\n');
-                // Nothing landed, and the folder only exists because we made
-                // it: leave no empty husk next to the archive.
-                if (destinationIsOurs && !dirHasFiles(destination))
-                    QDir(destination).removeRecursively();
-                if (output.contains(QLatin1String("password"), Qt::CaseInsensitive)
-                    || output.contains(QLatin1String("passphrase"), Qt::CaseInsensitive)) {
-                    // Encrypted archive rejected the password; drop any cached
-                    // value and ask the UI, which retries with what it gets.
-                    const QString archive = archivePath;
-                    const QString dest = destination;
-                    QMetaObject::invokeMethod(this, [this, archive, dest]() {
-                        // Read before clearing: a password that was already
-                        // set and still failed is a wrong one, not a first ask.
-                        const bool retry = !archivePassword(archive).isEmpty();
-                        clearArchivePassword(archive);
-                        emit passwordRequested(archive, dest, retry);
-                    }, Qt::QueuedConnection);
-                    return QStringLiteral("password required");
+            if (cancelled->loadRelaxed()) {
+                // The folders made up front for archives never reached are
+                // still empty; rmdir leaves any that are not.
+                for (int i = reached; i < count; ++i) {
+                    if (jobs.at(i).destinationIsOurs)
+                        QDir().rmdir(jobs.at(i).destination);
                 }
-                return QStringLiteral("Extraction failed");
+                return QStringLiteral("Extraction cancelled");
             }
-            // A folder we made for this archive holding nothing but the
-            // archive's own root folder is one level too deep.
-            if (destinationIsOurs)
-                hoistSingleRootFolder(destination);
-
-            // The archive is done with; the password goes with it. Held only
-            // for as long as it is being used, the way Ark and File Roller
-            // scope it to the archive you currently have open.
-            {
-                const QString archive = archivePath;
-                QMetaObject::invokeMethod(this, [this, archive]() {
-                    clearArchivePassword(archive);
-                }, Qt::QueuedConnection);
-            }
+            report(static_cast<int>(whole), static_cast<int>(whole), {});
+            if (!failures.isEmpty())
+                return QStringLiteral("Could not extract %1 of %2 archives: %3")
+                    .arg(failures.size()).arg(requested).arg(archiveNamesList(failures));
+            // The password dialog takes it from here, as for one archive.
+            if (askedForPassword)
+                return QStringLiteral("password required");
             return {};
         }, processId, cancelled, pauseRequested);
 }
@@ -2951,6 +3158,15 @@ int FileOperations::extractArchive(const QString &archivePath, const QString &de
 // replaced unrelated files with the same names. Returns the created folder,
 // or an empty string after reporting the failure.
 QString FileOperations::newExtractionFolder(const QString &archivePath)
+{
+    QString error;
+    const QString dir = makeExtractionFolder(archivePath, &error);
+    if (dir.isEmpty())
+        emit operationFinished(false, error);
+    return dir;
+}
+
+QString FileOperations::makeExtractionFolder(const QString &archivePath, QString *error)
 {
     const QString normalized = normalizeLocation(archivePath);
     const QString parent = parentLocation(normalized);
@@ -2972,10 +3188,11 @@ QString FileOperations::newExtractionFolder(const QString &archivePath)
         base = QStringLiteral("extracted");
 
     const QString dir = joinLocation(parent, uniqueNameForDestination(parent, base, {}));
-    QString error;
-    if (!makeDirectorySync(dir, &error)) {
-        emit operationFinished(false, error.isEmpty()
-            ? QStringLiteral("Could not create a folder to extract into") : error);
+    QString failure;
+    if (!makeDirectorySync(dir, &failure)) {
+        if (error)
+            *error = failure.isEmpty()
+                ? QStringLiteral("Could not create a folder to extract into") : failure;
         return {};
     }
     m_ownedExtractionDirs.insert(dir);
@@ -2994,7 +3211,20 @@ const QString kPortalRequest = QStringLiteral("org.freedesktop.portal.Request");
 // could otherwise arrive before anyone is listening.
 void FileOperations::extractArchiveTo(const QString &archivePath)
 {
+    extractArchivesTo({archivePath});
+}
+
+void FileOperations::extractArchivesTo(const QStringList &archivePaths)
+{
     stopWaitingForExtractFolder();   // a newer ask replaces an unanswered one
+
+    QStringList archives;
+    for (const QString &path : archivePaths) {
+        if (isArchive(path) && !archives.contains(path))
+            archives.append(path);
+    }
+    if (archives.isEmpty())
+        return;
 
     QDBusConnection bus = QDBusConnection::sessionBus();
     const QString token = QStringLiteral("hyprfm%1").arg(QRandomGenerator::global()->generate());
@@ -3002,16 +3232,19 @@ void FileOperations::extractArchiveTo(const QString &archivePath)
     sender.replace(QLatin1Char('.'), QLatin1Char('_'));
     m_extractToRequest = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
                              .arg(sender, token);
-    m_extractToArchive = archivePath;
+    m_extractToArchives = archives;
     bus.connect(kPortalService, m_extractToRequest, kPortalRequest, QStringLiteral("Response"),
                 this, SLOT(onExtractFolderChosen(uint,QVariantMap)));
 
-    const QString folder = parentLocation(normalizeLocation(archivePath));
+    const QString folder = parentLocation(normalizeLocation(archives.constFirst()));
+    const QString title = archives.size() == 1
+        ? QStringLiteral("Extract \u201c%1\u201d To").arg(locationFileName(archives.constFirst()))
+        : QStringLiteral("Extract %1 Archives To").arg(archives.size());
     QDBusMessage call = QDBusMessage::createMethodCall(
         kPortalService, QStringLiteral("/org/freedesktop/portal/desktop"),
         QStringLiteral("org.freedesktop.portal.FileChooser"), QStringLiteral("OpenFile"));
     call << QString()
-         << QStringLiteral("Extract \u201c%1\u201d To").arg(locationFileName(archivePath))
+         << title
          << QVariantMap{
                 {QStringLiteral("handle_token"), token},
                 {QStringLiteral("directory"), true},
@@ -3042,14 +3275,18 @@ void FileOperations::extractArchiveTo(const QString &archivePath)
 
 void FileOperations::onExtractFolderChosen(uint response, const QVariantMap &results)
 {
-    const QString archive = m_extractToArchive;
+    const QStringList archives = m_extractToArchives;
     stopWaitingForExtractFolder();
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();
-    if (response != 0 || archive.isEmpty() || uris.isEmpty())
+    if (response != 0 || archives.isEmpty() || uris.isEmpty())
         return;   // cancelled
     const QString destination = QUrl(uris.constFirst()).toLocalFile();
-    if (!destination.isEmpty())
-        extractArchive(archive, destination, archivePassword(archive));
+    if (destination.isEmpty())
+        return;
+    if (archives.size() == 1)
+        extractArchive(archives.constFirst(), destination, archivePassword(archives.constFirst()));
+    else
+        extractArchives(archives, QStringLiteral("to"), destination);
 }
 
 void FileOperations::stopWaitingForExtractFolder()
@@ -3059,7 +3296,7 @@ void FileOperations::stopWaitingForExtractFolder()
             kPortalService, m_extractToRequest, kPortalRequest, QStringLiteral("Response"),
             this, SLOT(onExtractFolderChosen(uint,QVariantMap)));
     m_extractToRequest.clear();
-    m_extractToArchive.clear();
+    m_extractToArchives.clear();
 }
 
 QString FileOperations::archivePassword(const QString &archivePath) const

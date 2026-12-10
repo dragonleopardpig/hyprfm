@@ -1858,6 +1858,293 @@ private slots:
                  qPrintable(error));
     }
 
+    // ── Batch extraction (several archives selected at once) ─────────────
+    static bool haveZipTools()
+    {
+        return !QStandardPaths::findExecutable(QStringLiteral("zip")).isEmpty()
+            && !QStandardPaths::findExecutable(QStringLiteral("unzip")).isEmpty();
+    }
+
+    // "<name>.zip" holding "<name>/<name>.txt", made inside `dir`.
+    static QString makeRootedZip(TestDir &dir, const QString &name, const QStringList &extraArgs = {})
+    {
+        dir.createDir(name);
+        dir.createFile(name + "/" + name + ".txt", name.toUtf8());
+        const QString archive = dir.path() + "/" + name + ".zip";
+        QStringList args = {"-q"};
+        args << extraArgs << "-r" << archive << name;
+        if (!runCommand("zip", args, dir.path()))
+            return {};
+        QDir(dir.path() + "/" + name).removeRecursively();
+        return archive;
+    }
+
+    // Selecting several archives and choosing "Extract Here" unpacks every one
+    // of them next to itself, as ONE operation (one entry in the operations
+    // bar, one result), not only the archive that was right-clicked.
+    void testBatchExtractHereUnpacksEveryArchiveBesideItself()
+    {
+        if (!haveZipTools())
+            QSKIP("zip/unzip not found in PATH");
+
+        TestDir dir;
+        const QString alpha = makeRootedZip(dir, "alpha");
+        const QString beta = makeRootedZip(dir, "beta");
+        QVERIFY(!alpha.isEmpty() && !beta.isEmpty());
+        dir.createDir("sub");
+        dir.createDir("sub/gamma");
+        dir.createFile("sub/gamma/gamma.txt", "gamma");
+        QVERIFY(runCommand("tar", {"-czf", "gamma.tar.gz", "gamma"}, dir.path() + "/sub"));
+        QDir(dir.path() + "/sub/gamma").removeRecursively();
+        const QString gamma = dir.path() + "/sub/gamma.tar.gz";
+
+        FileOperations ops;
+        QSignalSpy finishSpy(&ops, &FileOperations::operationFinished);
+        const int id = ops.extractArchives({alpha, beta, gamma}, QStringLiteral("here"));
+        QVERIFY(id >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 20000);
+        QTest::qWait(50);   // nothing else may report after it
+        QCOMPARE(finishSpy.count(), 1);
+        QCOMPARE(finishSpy.at(0).at(0).toBool(), true);
+        QCOMPARE(finishSpy.at(0).at(2).toInt(), id);
+
+        QVERIFY(QFile::exists(dir.path() + "/alpha/alpha.txt"));
+        QVERIFY(QFile::exists(dir.path() + "/beta/beta.txt"));
+        // Each into the folder that holds it, not the first one's.
+        QVERIFY(QFile::exists(dir.path() + "/sub/gamma/gamma.txt"));
+        QVERIFY(!QFileInfo::exists(dir.path() + "/gamma"));
+    }
+
+    // "Extract to New Folders" gives each archive the folder Enter would make
+    // for it, with an already-rooted archive lifted out of its own root.
+    void testBatchExtractToNewFoldersMakesOneFolderEach()
+    {
+        if (!haveZipTools())
+            QSKIP("zip/unzip not found in PATH");
+
+        TestDir dir;
+        const QString alpha = makeRootedZip(dir, "alpha");
+        const QString beta = makeRootedZip(dir, "beta");
+        QVERIFY(!alpha.isEmpty() && !beta.isEmpty());
+        // Taken already: the new folder must not reuse it.
+        dir.createDir("alpha");
+        dir.createFile("alpha/keep.txt", "mine");
+
+        FileOperations ops;
+        QSignalSpy finishSpy(&ops, &FileOperations::operationFinished);
+        QVERIFY(ops.extractArchives({alpha, beta}, QStringLiteral("new_folder")) >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 20000);
+        QCOMPARE(finishSpy.at(0).at(0).toBool(), true);
+
+        QVERIFY(QFile::exists(dir.path() + "/beta/beta.txt"));
+        QVERIFY2(!QFileInfo::exists(dir.path() + "/beta/beta"), "rooted archive nested");
+        QVERIFY(QFile::exists(dir.path() + "/alpha (copy)/alpha.txt"));
+        // The folder that was already there is untouched.
+        QVERIFY(QFile::exists(dir.path() + "/alpha/keep.txt"));
+        QVERIFY(!QFileInfo::exists(dir.path() + "/alpha/alpha.txt"));
+    }
+
+    // "Extract To…" with several archives: all of them into the one folder.
+    void testBatchExtractToOneFolder()
+    {
+        if (!haveZipTools())
+            QSKIP("zip/unzip not found in PATH");
+
+        TestDir dir;
+        TestDir target;
+        const QString alpha = makeRootedZip(dir, "alpha");
+        const QString beta = makeRootedZip(dir, "beta");
+        QVERIFY(!alpha.isEmpty() && !beta.isEmpty());
+
+        FileOperations ops;
+        QSignalSpy finishSpy(&ops, &FileOperations::operationFinished);
+        QVERIFY(ops.extractArchives({alpha, beta}, QStringLiteral("to"), target.path()) >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 20000);
+        QCOMPARE(finishSpy.at(0).at(0).toBool(), true);
+        QVERIFY(QFile::exists(target.path() + "/alpha/alpha.txt"));
+        QVERIFY(QFile::exists(target.path() + "/beta/beta.txt"));
+
+        // "to" without a folder is refused, not unpacked somewhere guessed.
+        finishSpy.clear();
+        QCOMPARE(ops.extractArchives({alpha, beta}, QStringLiteral("to")), -1);
+        QCOMPARE(finishSpy.count(), 1);
+        QCOMPARE(finishSpy.at(0).at(0).toBool(), false);
+    }
+
+    // A selection holds more than archives: files that are not archives, and
+    // folders whose names only look like one, are left alone.
+    void testBatchExtractSkipsWhatIsNotAnArchive()
+    {
+        if (!haveZipTools())
+            QSKIP("zip/unzip not found in PATH");
+
+        TestDir dir;
+        const QString alpha = makeRootedZip(dir, "alpha");
+        QVERIFY(!alpha.isEmpty());
+        const QString text = dir.createFile("notes.txt", "plain");
+        const QString folder = dir.createDir("looks-like.zip");
+
+        FileOperations ops;
+        QSignalSpy finishSpy(&ops, &FileOperations::operationFinished);
+        QVERIFY(ops.extractArchives({text, folder, alpha}, QStringLiteral("new_folder")) >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 20000);
+        QCOMPARE(finishSpy.at(0).at(0).toBool(), true);
+        QVERIFY(QFile::exists(dir.path() + "/alpha/alpha.txt"));
+        QVERIFY(!QFileInfo::exists(dir.path() + "/looks-like"));
+        QVERIFY(!QFileInfo::exists(dir.path() + "/notes"));
+
+        // Nothing extractable at all: said so, no operation started.
+        finishSpy.clear();
+        QCOMPARE(ops.extractArchives({text, folder}, QStringLiteral("here")), -1);
+        QCOMPARE(finishSpy.count(), 1);
+        QCOMPARE(finishSpy.at(0).at(0).toBool(), false);
+    }
+
+    // An encrypted archive in the batch asks for its password and the others
+    // are unpacked meanwhile; the batch then hands over to the prompt.
+    void testBatchExtractAsksForTheEncryptedArchiveAndCarriesOn()
+    {
+        if (!haveZipTools())
+            QSKIP("zip/unzip not found in PATH");
+
+        TestDir dir;
+        const QString locked = makeRootedZip(dir, "locked", {"-P", "testpass"});
+        const QString plain = makeRootedZip(dir, "plain");
+        QVERIFY(!locked.isEmpty() && !plain.isEmpty());
+
+        FileOperations ops;
+        QSignalSpy finishSpy(&ops, &FileOperations::operationFinished);
+        QSignalSpy passwordSpy(&ops, &FileOperations::passwordRequested);
+        QVERIFY(ops.extractArchives({locked, plain}, QStringLiteral("new_folder")) >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 20000);
+        QCOMPARE(finishSpy.at(0).at(1).toString(), QStringLiteral("password required"));
+        QTRY_COMPARE(passwordSpy.count(), 1);
+        QCOMPARE(passwordSpy.at(0).at(0).toString(), locked);
+        const QString lockedDest = passwordSpy.at(0).at(1).toString();
+        QCOMPARE(lockedDest, dir.path() + "/locked");
+
+        QVERIFY(QFile::exists(dir.path() + "/plain/plain.txt"));
+
+        // The prompt's answer goes to the same folder, as for one archive.
+        finishSpy.clear();
+        QVERIFY(ops.extractArchive(locked, lockedDest, QStringLiteral("testpass")) >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 20000);
+        QCOMPARE(finishSpy.at(0).at(0).toBool(), true);
+        QVERIFY(QFile::exists(lockedDest + "/locked.txt"));
+    }
+
+    // One bad archive does not stop the rest, and the result names it.
+    void testBatchExtractReportsTheArchiveThatFailed()
+    {
+        if (!haveZipTools())
+            QSKIP("zip/unzip not found in PATH");
+
+        TestDir dir;
+        const QString good = makeRootedZip(dir, "good");
+        QVERIFY(!good.isEmpty());
+        const QString broken = dir.createFile("broken.zip", "this is not a zip file");
+
+        FileOperations ops;
+        QSignalSpy finishSpy(&ops, &FileOperations::operationFinished);
+        QVERIFY(ops.extractArchives({broken, good}, QStringLiteral("new_folder")) >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 20000);
+        QCOMPARE(finishSpy.at(0).at(0).toBool(), false);
+        const QString error = finishSpy.at(0).at(1).toString();
+        QVERIFY2(error.contains(QStringLiteral("1 of 2")) && error.contains(QStringLiteral("broken.zip")),
+                 qPrintable(error));
+        QVERIFY(QFile::exists(dir.path() + "/good/good.txt"));
+        // The failed archive's folder was ours and stayed empty: gone.
+        QVERIFY(!QFileInfo::exists(dir.path() + "/broken"));
+    }
+
+    // Cancelling a batch stops it, and the folders made up front for the
+    // archives it never reached do not linger empty.
+    void testCancellingABatchDropsTheFoldersItNeverReached()
+    {
+        if (QStandardPaths::findExecutable(QStringLiteral("7z")).isEmpty() || !haveZipTools())
+            QSKIP("7z/zip not found in PATH");
+
+        TestDir dir;
+        const QString wide = createWideArchive(dir, 300, 256 * 1024);
+        QVERIFY2(!wide.isEmpty(), "failed to create wide 7z archive");
+        QDir(dir.path() + "/payload").removeRecursively();
+        const QString later = makeRootedZip(dir, "later");
+        QVERIFY(!later.isEmpty());
+
+        FileOperations ops;
+        QSignalSpy finishSpy(&ops, &FileOperations::operationFinished);
+        const int id = ops.extractArchives({wide, later}, QStringLiteral("new_folder"));
+        QVERIFY(id >= 0);
+        QVERIFY(QFileInfo(dir.path() + "/later").isDir());   // made up front
+
+        // Cancel once the first archive is clearly being unpacked.
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(dir.path() + "/wide/payload"), 10000);
+        ops.cancelTransfer(id);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 15000);
+        QCOMPARE(finishSpy.at(0).at(0).toBool(), false);
+        QVERIFY2(!QFileInfo::exists(dir.path() + "/later"), "unreached folder left behind");
+    }
+
+    // A lone compressed file ("notes.txt.gz") was decompressed by gunzip -k
+    // next to the archive whatever destination was asked for: "Extract to New
+    // Folder" (and Enter) made a folder named "notes.txt", then could not write
+    // the file over it, and failed. It now lands in the destination, and never
+    // over a file that is already there.
+    void testLoneCompressedFileLandsInTheDestination_data()
+    {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<QString>("suffix");
+        QTest::newRow("gzip") << "gzip" << ".gz";
+        QTest::newRow("xz") << "xz" << ".xz";
+        QTest::newRow("bzip2") << "bzip2" << ".bz2";
+        QTest::newRow("zstd") << "zstd" << ".zst";
+    }
+
+    void testLoneCompressedFileLandsInTheDestination()
+    {
+        QFETCH(QString, tool);
+        QFETCH(QString, suffix);
+        if (QStandardPaths::findExecutable(tool).isEmpty())
+            QSKIP(qPrintable(tool + " not found in PATH"));
+
+        TestDir dir;
+        dir.createFile("notes.txt", "the original text");
+        QVERIFY(runCommand(tool, {"-q", "-k", "notes.txt"}, dir.path()));
+        const QString archive = dir.path() + "/notes.txt" + suffix;
+        QVERIFY2(QFile::exists(archive), qPrintable(archive));
+        QVERIFY(FileOperations::isArchive(archive));
+
+        FileOperations ops;
+        QSignalSpy finishSpy(&ops, &FileOperations::operationFinished);
+
+        // Into a new folder, as Enter does.
+        const QString dest = ops.newExtractionFolder(archive);
+        QVERIFY(QFileInfo(dest).isDir());
+        QVERIFY(ops.extractArchive(archive, dest, QString()) >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 10000);
+        QVERIFY2(finishSpy.at(0).at(0).toBool(), qPrintable(finishSpy.at(0).at(1).toString()));
+        QFile out(dest + "/notes.txt");
+        QVERIFY2(out.open(QIODevice::ReadOnly), qPrintable(dest + "/notes.txt missing"));
+        QCOMPARE(out.readAll(), QByteArray("the original text"));
+        out.close();
+        QVERIFY(QDir(dest).removeRecursively());
+
+        // "Extract Here" beside an existing notes.txt keeps it as it was.
+        QFile original(dir.path() + "/notes.txt");
+        QVERIFY(original.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        original.write("edited since");
+        original.close();
+        finishSpy.clear();
+        QVERIFY(ops.extractArchives({archive}, QStringLiteral("here")) >= 0);
+        QTRY_VERIFY_WITH_TIMEOUT(finishSpy.count() > 0, 10000);
+        QVERIFY2(finishSpy.at(0).at(0).toBool(), qPrintable(finishSpy.at(0).at(1).toString()));
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(original.readAll(), QByteArray("edited since"));
+        QFile copy(dir.path() + "/notes (copy).txt");
+        QVERIFY2(copy.open(QIODevice::ReadOnly), "decompressed copy missing");
+        QCOMPARE(copy.readAll(), QByteArray("the original text"));
+    }
+
     // Same for a format the compressor does not know.
     void testUnknownCompressFormatReportsWhyItFailed()
     {

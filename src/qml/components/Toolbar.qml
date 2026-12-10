@@ -24,6 +24,11 @@ Rectangle {
     property bool sidebarVisible: true
     property bool sidebarOnRight: false
     property string currentViewMode: "grid"
+    property string currentSortBy: "name"
+    property bool currentSortAscending: true
+    // Its menu is up: the button shows pressed, and its tooltip would cover
+    // the menu's first row.
+    property bool sortMenuOpen: false
     property bool showWindowControls: false
     // Dark Mode state shown by the sun/moon toggle (Main.qml darkModeActive).
     property bool darkMode: Theme.isDark
@@ -79,6 +84,8 @@ Rectangle {
     signal splitRequested(string orientation)
     signal scratchpadRequested()
     signal viewModeRequested(string mode)
+    // The sort menu, opened under the sort button (window coordinates).
+    signal sortMenuRequested(point position)
     signal typeFilterChanged(string filter)
     signal dateFilterChanged(string filter)
     signal sizeFilterChanged(string filter)
@@ -347,6 +354,66 @@ Rectangle {
                                         item.color = Qt.binding(() => viewButton.current ? Theme.accent : Theme.text)
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Sort order for every view. Only the Detailed view has column
+                // headers to click; Miller columns, Grid and Compact had no
+                // sort control in sight (the right-click "Sort By" needs empty
+                // space below the files, which a full column does not have).
+                HoverRect {
+                    id: sortButton
+                    objectName: "sortButton"
+                    readonly property var sortNames: ({
+                        name: qsTr("Name"), size: qsTr("Size"),
+                        modified: qsTr("Date Modified"), type: qsTr("Type")
+                    })
+                    readonly property string sortName: sortNames[root.currentSortBy] || sortNames.name
+                    visible: !root.searchMode && !root.filePickerMode
+                    Layout.preferredWidth: visible ? Theme.controlSize + 14 : 0
+                    Layout.preferredHeight: Theme.controlSize
+                    Layout.alignment: Qt.AlignVCenter
+                    activeFocusOnTab: true
+                    border.width: activeFocus ? 1 : 0
+                    border.color: Theme.accent
+                    Accessible.role: Accessible.ButtonMenu
+                    color: root.sortMenuOpen
+                        ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, hovered ? 0.34 : 0.26)
+                        : (hovered ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.1) : "transparent")
+                    readonly property string sortDescription: qsTr("Sort by %1, %2").arg(sortName)
+                        .arg(root.currentSortAscending ? qsTr("ascending") : qsTr("descending"))
+                    tooltip: root.sortMenuOpen ? "" : sortDescription
+                    Accessible.name: sortDescription
+                    function openMenu() {
+                        var below = sortButton.mapToItem(null, 0, sortButton.height + 4)
+                        root.sortMenuRequested(Qt.point(below.x, below.y))
+                    }
+                    onClicked: openMenu()
+                    Keys.onShortcutOverride: event => {
+                        if (event.key === Qt.Key_Space)
+                            event.accepted = true
+                    }
+                    Keys.onReturnPressed: openMenu()
+                    Keys.onSpacePressed: openMenu()
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 2
+                        IconSlidersH {
+                            anchors.verticalCenter: parent.verticalCenter
+                            size: 16
+                            color: Theme.text
+                        }
+                        Loader {
+                            objectName: "sortDirectionIcon"
+                            anchors.verticalCenter: parent.verticalCenter
+                            source: Theme.iconComponentSource(root.currentSortAscending
+                                                              ? "IconChevronUp" : "IconChevronDown")
+                            onLoaded: {
+                                item.size = 12
+                                item.color = Qt.binding(() => Theme.muted)
                             }
                         }
                     }

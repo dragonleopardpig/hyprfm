@@ -1445,6 +1445,18 @@ ApplicationWindow {
         fsModel.sortByColumn(tabModel.activeTab.sortBy, tabModel.activeTab.sortAscending)
         if (tabModel.activeTab.splitViewEnabled)
             splitFsModel.sortByColumn(tabModel.activeTab.sortBy, tabModel.activeTab.sortAscending)
+        root.sortMillerListings(tabModel.activeTab.sortBy, tabModel.activeTab.sortAscending)
+    }
+
+    // The Miller view's parent and preview columns list folders through models
+    // of their own, which no sort ever reached: sorted by size, the middle
+    // column changed and the columns either side stayed by name.
+    function sortMillerListings(column, ascending) {
+        for (const listing of [millerParentModel, millerPreviewModel,
+                               splitMillerParentModel, splitMillerPreviewModel]) {
+            if (listing)
+                listing.sortByColumn(column, ascending)
+        }
     }
 
     // Resolve the sort for a folder from config (per-folder memory when enabled,
@@ -1469,6 +1481,7 @@ ApplicationWindow {
         }
         if (fsModel) fsModel.sortByColumn(column, ascending)
         if (splitFsModel) splitFsModel.sortByColumn(column, ascending)
+        root.sortMillerListings(column, ascending)
     }
 
     function updateSelectionStatus() {
@@ -2046,7 +2059,15 @@ ApplicationWindow {
             ArchivePasswordDialog {
                 objectName: "archivePasswordDialog"
                 onConfirmed: (password) => root.handleArchivePasswordConfirmed(password)
-                onRejected: root.passwordDialogContext = null
+                onRejected: {
+                    // Cancelled: an archive opened with Enter is not going to
+                    // be unpacked after all.
+                    if (root.passwordDialogContext)
+                        root.forgetArchiveBeingOpened(root.passwordDialogContext.path)
+                    root.passwordDialogContext = null
+                }
+                // The next archive of a batch waiting for its password.
+                onClosed: root.askNextArchivePassword()
             }
         }
     }
@@ -3947,6 +3968,40 @@ ApplicationWindow {
     }
     readonly property var contextMenu: contextMenuLoader.item
 
+    // The toolbar's sort button: the same choices as the "Sort By" submenu.
+    Loader {
+        id: sortMenuLoader
+        objectName: "sortMenuLoader"
+        anchors.fill: parent
+        z: 9999
+        active: false
+        sourceComponent: Component {
+            ContextMenu {
+                objectName: "sortMenu"
+                blurSource: mainContent
+                menuWidth: 200
+                currentSortBy: tabModel.activeTab ? tabModel.activeTab.sortBy : "name"
+                currentSortAscending: tabModel.activeTab ? tabModel.activeTab.sortAscending : true
+                customItems: [
+                    { text: qsTr("Name"), action: "sort_name", checked: currentSortBy === "name" },
+                    { text: qsTr("Size"), action: "sort_size", checked: currentSortBy === "size" },
+                    { text: qsTr("Date Modified"), action: "sort_modified", checked: currentSortBy === "modified" },
+                    { text: qsTr("Type"), action: "sort_type", checked: currentSortBy === "type" },
+                    { separator: true },
+                    { text: qsTr("Ascending"), action: "sort_asc", checked: currentSortAscending, icon: "ChevronUp" },
+                    { text: qsTr("Descending"), action: "sort_desc", checked: !currentSortAscending, icon: "ChevronDown" }
+                ]
+                onSortRequested: (column, ascending) => root.applySortChange(column, ascending)
+            }
+        }
+    }
+    readonly property var sortMenu: sortMenuLoader.item
+
+    function openSortMenu(position) {
+        sortMenuLoader.active = true
+        root.sortMenu.popup(position.x, position.y)
+    }
+
     Loader {
         id: sidebarContextMenuLoader
         objectName: "sidebarContextMenuLoader"
@@ -4662,44 +4717,92 @@ ApplicationWindow {
             var dest = fileOps.newExtractionFolder(filePath)
             if (!dest)
                 return
-            root.trackArchiveExtraction(pane, filePath, dest, fileOps.archivePassword(filePath))
+            var opening = root._archivesBeingOpened
+            opening[filePath] = pane
+            root._archivesBeingOpened = opening
+            root.trackArchiveExtraction(filePath, dest, fileOps.archivePassword(filePath))
         } else {
             fileOps.openFile(filePath)
             recentFiles.addRecent(filePath)
         }
     }
 
-    // Runs an extraction and navigates the pane into the destination folder
-    // once it succeeds (used by Enter-on-archive and by password retries).
-    function trackArchiveExtraction(pane, archivePath, dest, password) {
+    // Archives opened with Enter or a double-click, path -> pane: that pane
+    // goes into the folder once the archive is unpacked, after a password
+    // prompt too. The context menu's Extract entries leave the pane where it
+    // is (a password used to make them jump into the destination).
+    property var _archivesBeingOpened: ({})
+
+    function forgetArchiveBeingOpened(archivePath) {
+        var opening = root._archivesBeingOpened
+        delete opening[archivePath]
+        root._archivesBeingOpened = opening
+    }
+
+    // Runs an extraction (Enter-on-archive and password retries) and closes
+    // the password prompt it answers once it is through.
+    function trackArchiveExtraction(archivePath, dest, password) {
         var opId = fileOps.extractArchive(archivePath, dest, password)
-        if (opId < 0)
+        if (opId < 0) {
+            root.forgetArchiveBeingOpened(archivePath)
             return
+        }
         root.whenOperationFinishes(opId, function(success, error) {
+            var dialog = root.archivePasswordDialog
+            var ctx = root.passwordDialogContext
+            var promptIsOurs = dialog && dialog.visible && ctx && ctx.path === archivePath
             if (success) {
                 // Whatever password got us here was the right one, so the
                 // prompt (still open while it was being proved) is done.
-                if (root.archivePasswordDialog && root.archivePasswordDialog.visible) {
+                if (promptIsOurs) {
                     root.passwordDialogContext = null
-                    root.archivePasswordDialog.succeeded()
+                    dialog.succeeded()
                 }
-                if (pane)
+                var pane = root._archivesBeingOpened[archivePath]
+                if (pane !== undefined)
                     root.navigatePaneTo(pane, dest)
-                else
-                    root.navigateActivePaneTo(dest)
+            } else if (error !== "password required" && promptIsOurs) {
+                // The password was taken but the archive still would not
+                // unpack (damaged, disk full): the prompt has nothing left to
+                // ask, and sat at "Checking…" for good. The toast says why.
+                dialog.reject()
             }
+            if (error !== "password required")
+                root.forgetArchiveBeingOpened(archivePath)
         })
     }
+
+    // Asks that wait for the prompt: a batch can meet several encrypted
+    // archives while one prompt is already up.
+    property var _queuedPasswordAsks: []
 
     // Asking may be a first ask (open the dialog) or the answer to one the
     // user just gave (report into the dialog already up, without closing it).
     function askArchivePassword(path, dest, retry) {
-        root.passwordDialogContext = { path: path, dest: dest }
         archivePasswordDialogLoader.active = true
-        if (retry && root.archivePasswordDialog.visible)
-            root.archivePasswordDialog.failed()
+        var dialog = root.archivePasswordDialog
+        var ctx = root.passwordDialogContext
+        if (dialog.visible && ctx && ctx.path !== path) {
+            // Another archive's prompt is up: wait in line behind it.
+            var queue = root._queuedPasswordAsks.filter(ask => ask.path !== path)
+            queue.push({ path: path, dest: dest })
+            root._queuedPasswordAsks = queue
+            return
+        }
+        root.passwordDialogContext = { path: path, dest: dest }
+        if (retry && dialog.visible)
+            dialog.failed()
         else
-            root.archivePasswordDialog.openFor(path)
+            dialog.openFor(path)
+    }
+
+    function askNextArchivePassword() {
+        var dialog = root.archivePasswordDialog
+        if ((dialog && dialog.visible) || root._queuedPasswordAsks.length === 0)
+            return
+        var next = root._queuedPasswordAsks[0]
+        root._queuedPasswordAsks = root._queuedPasswordAsks.slice(1)
+        root.askArchivePassword(next.path, next.dest, false)
     }
 
     function handleArchivePasswordConfirmed(password) {
@@ -4710,7 +4813,7 @@ ApplicationWindow {
             return
         fileOps.cacheArchivePassword(ctx.path, password)
         if (ctx.dest)
-            root.trackArchiveExtraction(null, ctx.path, ctx.dest, password)
+            root.trackArchiveExtraction(ctx.path, ctx.dest, password)
         // Only when the preview is actually on screen: the dialog also opens
         // from an extraction, where reloading would run a preview nobody asked
         // for, on whatever file the closed overlay was last pointed at.
@@ -4736,6 +4839,7 @@ ApplicationWindow {
         var sel = getSelectedPaths(pane)
         menu.selectedPaths = (sel.length > 1) ? sel : (filePath !== "" ? [filePath] : [])
         var selectedItems = getSelectedItems(pane)
+        menu.selectedDirectoryPaths = selectedItems.filter(item => item.isDir).map(item => item.path)
         menu.selectedFolderPaths = selectedItems.length === 2
                 && selectedItems[0].isDir && selectedItems[1].isDir
             ? [selectedItems[0].path, selectedItems[1].path]
@@ -4833,6 +4937,7 @@ ApplicationWindow {
                         menu.targetIsDir = !!item.path
                         menu.isEmptySpace = false
                         menu.selectedPaths = item.path ? [item.path] : []
+                        menu.selectedDirectoryPaths = []
                         menu.selectedFolderPaths = []
                         menu.popup(position.x, position.y)
                     }
@@ -4932,6 +5037,10 @@ ApplicationWindow {
                 filterPanelOpen: root.paneFilterPanelOpen(activePane)
                 currentViewMode: root.paneViewMode(root.activePane)
                 onViewModeRequested: mode => root.setActivePaneViewMode(mode)
+                currentSortBy: tabModel.activeTab ? tabModel.activeTab.sortBy : "name"
+                currentSortAscending: tabModel.activeTab ? tabModel.activeTab.sortAscending : true
+                sortMenuOpen: root.sortMenu ? root.sortMenu.visible : false
+                onSortMenuRequested: position => root.openSortMenu(position)
                 onSidebarToggleRequested: root.toggleSidebar()
                 onBackRequested: root.goActivePaneBack()
                 onForwardRequested: root.goActivePaneForward()

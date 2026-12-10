@@ -100,9 +100,21 @@ public:
     Q_INVOKABLE void cacheArchivePassword(const QString &archivePath, const QString &password);
     Q_INVOKABLE void clearArchivePassword(const QString &archivePath);
     Q_INVOKABLE QString newExtractionFolder(const QString &archivePath);
+    // Several archives as ONE operation, unpacked one after another (running
+    // them side by side would have every 7z fight for the same disk and
+    // CPUs). `mode`:
+    //   "here"       each archive into the folder that holds it,
+    //   "new_folder" each into a fresh folder next to it (what Enter does),
+    //   "to"         all of them into `destination`.
+    // Paths that are not archives are skipped. One archive takes the same
+    // path as extractArchive(). An encrypted archive asks for its password
+    // (passwordRequested) and the rest of the batch carries on.
+    Q_INVOKABLE int extractArchives(const QStringList &archivePaths, const QString &mode,
+                                    const QString &destination = QString());
     // "Extract To...": asks for a folder through the desktop portal's file
     // chooser, then extracts there. Cancelling does nothing.
     Q_INVOKABLE void extractArchiveTo(const QString &archivePath);
+    Q_INVOKABLE void extractArchivesTo(const QStringList &archivePaths);
     Q_INVOKABLE static bool isArchive(const QString &path);
     // A reported (current, total) as a fraction for the UI: always 0..1, or
     // -1 when there is no total to measure against. Clamped here because a
@@ -150,9 +162,9 @@ private slots:
 private:
     void startTerminal(const QString &dirPath, const QStringList &command);
     void stopWaitingForExtractFolder();
-    // The archive waiting on the portal's folder chooser, and the request
+    // The archives waiting on the portal's folder chooser, and the request
     // object its answer arrives on.
-    QString m_extractToArchive;
+    QStringList m_extractToArchives;
     QString m_extractToRequest;
     struct ActiveTransfer {
         int id = 0;
@@ -191,6 +203,23 @@ private:
                               const QSharedPointer<QAtomicInt> &cancelled = {},
                               const QSharedPointer<QAtomicInt> &pauseRequested = {});
     void cleanupTransfer(int transferId);
+
+    // One archive's extraction, run on a worker thread by extractArchive()
+    // and, archive after archive, by extractArchives(). Returns {} on
+    // success, "password required" after asking for one, or the error.
+    struct ExtractionJob {
+        QString archive;
+        QString destination;
+        QString password;
+        bool destinationIsOurs = false;
+    };
+    QString runExtraction(const ExtractionJob &job, const ProgressReporter &report,
+                          const QSharedPointer<QAtomicInt> &processId,
+                          const QSharedPointer<QAtomicInt> &cancelled,
+                          const QSharedPointer<QAtomicInt> &pauseRequested);
+    // newExtractionFolder() without the report: a batch gathers its failures
+    // into one message instead of one toast per archive.
+    QString makeExtractionFolder(const QString &archivePath, QString *error);
 
     // path -> password, for as long as that archive is in use.
     QHash<QString, QString> m_archivePasswords;

@@ -85,6 +85,7 @@ Item {
         var w = 24 + 16 + 8 + itemFont.advanceWidth(item.text || "")
         if (item.shortcut) w += 8 + smallFont.advanceWidth(item.shortcut)
         if (item.isSubmenu) w += 8 + 14
+        if (item.checked) w += 8 + 14
         return w
     }
     function subItemRowWidth(item) {
@@ -110,6 +111,25 @@ Item {
     readonly property bool remoteContext: fileOps.isRemotePath(targetPath) || fileOps.isRemotePath(effectiveDir)
 
     property var effectivePaths: (selectedPaths.length > 0) ? selectedPaths : (targetPath !== "" ? [targetPath] : [])
+    // The folders among selectedPaths (a folder named "x.zip" is no archive).
+    property var selectedDirectoryPaths: []
+    // Every archive among the paths acted on: the extract entries work on the
+    // whole selection, the way Compress does, not only the row clicked.
+    readonly property var archivePaths: {
+        if (isEmptySpace || remoteContext)
+            return []
+        var folders = {}
+        for (var d = 0; d < selectedDirectoryPaths.length; ++d)
+            folders[selectedDirectoryPaths[d]] = true
+        var found = []
+        for (var i = 0; i < effectivePaths.length; ++i) {
+            var path = effectivePaths[i]
+            var isDir = path === targetPath ? targetIsDir : folders[path] === true
+            if (!isDir && fileOps.isArchive(path))
+                found.push(path)
+        }
+        return found
+    }
     property string effectiveDir: {
         if (isEmptySpace) return targetPath
         if (targetIsDir) return targetPath
@@ -794,8 +814,13 @@ Item {
                     })
                 }
 
-                // Extract option for archives
-                if (!remoteContext && !targetIsDir && fileOps.isArchive(targetPath)) {
+                // Extract options for archives: every selected archive, in one go
+                if (archivePaths.length > 1) {
+                    var archiveCount = archivePaths.length
+                    items.push({ text: qsTr("Extract %1 Archives Here").arg(archiveCount), shortcut: "", action: "extract", icon: "PackageOpen" })
+                    items.push({ text: qsTr("Extract %1 Archives to New Folders").arg(archiveCount), shortcut: "", action: "extract_folder", icon: "FolderArchive" })
+                    items.push({ text: qsTr("Extract %1 Archives To\u2026").arg(archiveCount), shortcut: "", action: "extract_to", icon: "Folder" })
+                } else if (archivePaths.length === 1) {
                     items.push({ text: "Extract Here", shortcut: "", action: "extract", icon: "PackageOpen" })
                     items.push({ text: "Extract to New Folder", shortcut: "", action: "extract_folder", icon: "FolderArchive" })
                     items.push({ text: "Extract To\u2026", shortcut: "", action: "extract_to", icon: "Folder" })
@@ -930,15 +955,11 @@ Item {
         case "compress_tarbz2": fileOps.compressFiles(effectivePaths, "tar.bz2"); break
         case "compress_tarzst": fileOps.compressFiles(effectivePaths, "tar.zst"); break
         case "compress_tar": fileOps.compressFiles(effectivePaths, "tar"); break
-        case "extract": fileOps.extractArchive(targetPath, effectiveDir, fileOps.archivePassword(targetPath)); break
-        case "extract_folder": {
-            // Same folder Enter on an archive unpacks into, without navigating.
-            var dest = fileOps.newExtractionFolder(targetPath)
-            if (dest)
-                fileOps.extractArchive(targetPath, dest, fileOps.archivePassword(targetPath))
-            break
-        }
-        case "extract_to": fileOps.extractArchiveTo(targetPath); break
+        // Each archive into the folder holding it ("here"), or into a fresh
+        // folder next to it, the one Enter unpacks into, without navigating.
+        case "extract": fileOps.extractArchives(archivePaths, "here"); break
+        case "extract_folder": fileOps.extractArchives(archivePaths, "new_folder"); break
+        case "extract_to": fileOps.extractArchivesTo(archivePaths); break
         case "setwallpaper": fileOps.setWallpaper(targetPath); break
         case "emptytrash": emptyTrashRequested(); break
         case "save_split": saveSplitRequested(selectedFolderPaths); break
@@ -996,6 +1017,13 @@ Item {
                     color: Theme.muted
                     visible: text !== ""
                     verticalAlignment: Text.AlignVCenter
+                }
+                // Custom menus mark their current choice, as submenus do.
+                IconCheck {
+                    visible: itemData ? !!itemData.checked : false
+                    size: 14
+                    color: Theme.accent
+                    Layout.alignment: Qt.AlignVCenter
                 }
             }
             MouseArea {

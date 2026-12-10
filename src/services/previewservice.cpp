@@ -1100,6 +1100,15 @@ QVariantMap PreviewService::loadArchivePreview(const QString &path, int maxEntri
         // without a password ignores it, an encrypted one fails immediately.
         program = "7z";
         args = {"l", "-slt", "-p" + effectiveArchivePassword(password), path};
+    } else if (lower.endsWith(".gz") || lower.endsWith(".xz") || lower.endsWith(".bz2")
+               || lower.endsWith(".zst")) {
+        // A lone compressed file holds one file, named after it minus the
+        // suffix; nothing to list. It read "Unsupported archive format".
+        QString name = QFileInfo(path).fileName();
+        name.truncate(name.lastIndexOf(QLatin1Char('.')));
+        result["entries"] = QStringList{name};
+        result["count"] = 1;
+        return result;
     } else {
         result["error"] = "Unsupported archive format";
         return result;

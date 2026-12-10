@@ -75,6 +75,7 @@ HyprFM is a Qt6/QML file manager designed to feel native on Hyprland: lightweigh
 - **Detailed view** with sortable columns, image/video thumbnails, and folder item counts
 - **Compact view** (`Ctrl+4`): small icons beside filenames, arranged in columns that fill downwards and scroll sideways
 - **Miller columns** (`Ctrl+2`): parent · current · live preview, the macOS Finder favorite
+- **Sort button** in the toolbar (beside the view switcher) for every view: Name, Size, Date Modified or Type, ascending or descending. In Miller columns it sorts all three columns; the arrow on the button shows the direction
 - **Image and video thumbnails** in detailed and Miller views
 - **Quick preview** (`Space`): full-screen overlay for images, video (poster frame), PDFs, e-books and comics (EPUB, MOBI, AZW/AZW3, FB2, CBZ/CBT, XPS/OXPS, DjVu), text, Markdown and HTML, with a metadata sidebar
 - **Source view & inline editing** switches between the rendered preview and literal source for Markdown, HTML, SVG, CSV, TSV and JSON, and lets you edit local text and source files directly in both quick preview and the Miller preview pane (`Edit`, `Ctrl+S` to save, `Esc` to close with an unsaved-changes prompt).
@@ -109,7 +110,7 @@ HyprFM is a Qt6/QML file manager designed to feel native on Hyprland: lightweigh
 - **Drag & drop** between panes, tabs, and external apps (Wayland-native)
 - **Trash** with restore (XDG-compliant)
 - **Bulk rename**: find/replace (plain or regex), prefix/suffix, numbered sequences
-- **Compress / extract** archives
+- **Compress / extract** archives. Select several archives (`Ctrl`+click or rubber band) and right-click one of them: **Extract N Archives Here** unpacks each beside itself, **…to New Folders** gives each a folder of its own, **…To…** puts them all in one folder you choose. They run as one operation, one archive after another; an encrypted archive asks for its password while the rest carry on, and several encrypted archives are asked for in turn. Lone compressed files (`.gz`, `.xz`, `.bz2`, `.zst`) decompress the same way and never overwrite a file already there
 - **Open With** dialog populated from `.desktop` entries
 - **Undo/redo** for file operations
 

@@ -2767,6 +2767,218 @@ private slots:
         QCOMPARE(dialog->property("checking").toBool(), false);
     }
 
+    // "<name>.zip" holding "<name>/<name>.txt", made inside `dir`.
+    static QString makeRootedZip(const QString &dir, const QString &name,
+                                 const QStringList &extraArgs = {})
+    {
+        QDir().mkpath(dir + "/" + name);
+        QFile f(dir + "/" + name + "/" + name + ".txt");
+        if (!f.open(QIODevice::WriteOnly))
+            return {};
+        f.write(name.toUtf8());
+        f.close();
+        QProcess zip;
+        zip.setWorkingDirectory(dir);
+        QStringList args = {"-q"};
+        args << extraArgs << "-r" << dir + "/" + name + ".zip" << name;
+        zip.start("zip", args);
+        if (!zip.waitForFinished(20000) || zip.exitCode() != 0)
+            return {};
+        QDir(dir + "/" + name).removeRecursively();
+        return dir + "/" + name + ".zip";
+    }
+
+    // The user's steps: select two archives (click, Ctrl+click), right-click
+    // one of them, choose the extract entry. Every selected archive has to be
+    // unpacked, not only the one under the pointer, and the pane stays put.
+    void testExtractEntriesActOnEverySelectedArchive()
+    {
+        if (QStandardPaths::findExecutable(QStringLiteral("zip")).isEmpty()
+            || QStandardPaths::findExecutable(QStringLiteral("unzip")).isEmpty())
+            QSKIP("zip/unzip not found in PATH");
+
+        App app;
+        QVERIFY(app.load());
+        const QString dir = app.home.path() + "/downloads";
+        QDir().mkpath(dir);
+        const QString alpha = makeRootedZip(dir, "alpha");
+        const QString beta = makeRootedZip(dir, "beta");
+        QVERIFY(!alpha.isEmpty() && !beta.isEmpty());
+        QFile notes(dir + "/notes.txt");
+        QVERIFY(notes.open(QIODevice::WriteOnly));
+        notes.write("not an archive");
+        notes.close();
+
+        auto *tab = app.tabModel->activeTab();
+        tab->setViewMode(QStringLiteral("grid"));
+        tab->navigateTo(dir);
+        auto *fsModel = app.engine.rootContext()->contextProperty("fsModel").value<FileSystemModel *>();
+        QVERIFY(fsModel);
+        QTRY_COMPARE(fsModel->rowCount(), 3);
+
+        QVariant containerResult;
+        QVERIFY(QMetaObject::invokeMethod(app.window, "fileViewForPane", Q_RETURN_ARG(QVariant, containerResult),
+                                          Q_ARG(QVariant, QStringLiteral("primary"))));
+        auto *container = containerResult.value<QQuickItem *>();
+        QVERIFY(container);
+        auto *grid = container->property("gridViewItem").value<QQuickItem *>();
+        QVERIFY(grid);
+        auto itemFor = [&](const QString &path) {
+            int row = 0;
+            while (row < fsModel->rowCount() && fsModel->filePath(row) != path)
+                ++row;
+            QQuickItem *item = nullptr;
+            QMetaObject::invokeMethod(grid, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row));
+            return item;
+        };
+        QTRY_VERIFY(itemFor(alpha) && itemFor(beta));
+
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(itemFor(alpha)));
+        QTest::mouseClick(app.window, Qt::LeftButton, Qt::ControlModifier, app.center(itemFor(beta)));
+        QTest::mouseClick(app.window, Qt::RightButton, {}, app.center(itemFor(beta)));
+        QTRY_VERIFY(app.item("contextMenu") && app.item("contextMenu")->isVisible());
+        auto *menu = app.item("contextMenu");
+        const QString label = QStringLiteral("Extract 2 Archives to New Folders");
+        QTRY_VERIFY2(App::findText(menu, label), "no extract entry for the whole selection");
+        QVERIFY(App::findText(menu, QStringLiteral("Extract 2 Archives Here")));
+        QVERIFY(App::findText(menu, QStringLiteral("Extract 2 Archives To…")));
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(App::findText(menu, label)));
+
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(dir + "/alpha/alpha.txt"), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(dir + "/beta/beta.txt"), 20000);
+        QVERIFY(!QFileInfo::exists(dir + "/notes"));
+        QCOMPARE(tab->currentPath(), dir);
+    }
+
+    // Two encrypted archives in one batch: the second prompt waits for the
+    // first instead of replacing it, and each password unpacks its own
+    // archive. Unlocking from the menu leaves the pane where it was (it used
+    // to jump into the destination only when a password had been asked).
+    void testBatchPasswordPromptsComeOneAfterAnother()
+    {
+        if (QStandardPaths::findExecutable(QStringLiteral("zip")).isEmpty()
+            || QStandardPaths::findExecutable(QStringLiteral("unzip")).isEmpty())
+            QSKIP("zip/unzip not found in PATH");
+
+        App app;
+        QVERIFY(app.load());
+        const QString dir = app.home.path() + "/locked";
+        QDir().mkpath(dir);
+        const QString first = makeRootedZip(dir, "first", {"-P", "one"});
+        const QString second = makeRootedZip(dir, "second", {"-P", "two"});
+        QVERIFY(!first.isEmpty() && !second.isEmpty());
+        auto *tab = app.tabModel->activeTab();
+        tab->navigateTo(dir);
+
+        auto *fileOps = app.engine.rootContext()->contextProperty("fileOps").value<FileOperations *>();
+        QVERIFY(fileOps);
+        QVERIFY(fileOps->extractArchives({first, second}, QStringLiteral("new_folder")) >= 0);
+
+        QTRY_VERIFY_WITH_TIMEOUT(app.item("archivePasswordDialog")
+                                     && app.item("archivePasswordDialog")->isVisible(), 20000);
+        QQuickItem *dialog = app.item("archivePasswordDialog");
+        auto answer = [&](const QString &password) {
+            QQuickItem *field = app.item("archivePasswordField");
+            QVERIFY(field);
+            field->setProperty("text", password);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "submit"));
+        };
+
+        // Both asks have arrived by the time the batch is over; one prompt.
+        const QString askedFirst = dialog->property("filePath").toString();
+        QVERIFY(askedFirst == first || askedFirst == second);
+        const QString askedSecond = askedFirst == first ? second : first;
+        answer(askedFirst == first ? QStringLiteral("one") : QStringLiteral("two"));
+
+        // The next prompt is for the other archive.
+        QTRY_COMPARE_WITH_TIMEOUT(dialog->property("filePath").toString(), askedSecond, 20000);
+        QTRY_VERIFY(dialog->isVisible());
+        QCOMPARE(dialog->property("checking").toBool(), false);
+        answer(askedSecond == first ? QStringLiteral("one") : QStringLiteral("two"));
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog->isVisible(), 20000);
+
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(dir + "/first/first.txt"), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(dir + "/second/second.txt"), 20000);
+        QCOMPARE(tab->currentPath(), dir);
+    }
+
+    // The Miller view has no column headers: the toolbar's sort button is its
+    // way to sort. Pressing it and choosing an order has to sort the columns
+    // either side of the current one too; they list folders through models of
+    // their own, which stayed sorted by name.
+    void testToolbarSortButtonSortsEveryMillerColumn()
+    {
+        App app;
+        QVERIFY(app.load());
+        const QString root = app.home.path() + "/sorting";
+        QDir().mkpath(root + "/current");
+        const QList<QPair<QString, int>> files = {
+            {QStringLiteral("a_big.txt"), 3000},
+            {QStringLiteral("b_small.txt"), 10},
+            {QStringLiteral("c_mid.txt"), 500},
+        };
+        for (const auto &[name, size] : files) {
+            QFile f(root + "/" + name);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(size, 'x'));
+        }
+        QFile inner(root + "/current/inside.txt");
+        QVERIFY(inner.open(QIODevice::WriteOnly));
+        inner.close();
+
+        auto *tab = app.tabModel->activeTab();
+        tab->navigateTo(root + "/current");
+        QQuickItem *millerButton = app.item("viewModeButton_miller");
+        QVERIFY(millerButton);
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(millerButton));
+        auto *parentModel = app.engine.rootContext()->contextProperty("millerParentModel").value<FileSystemModel *>();
+        QVERIFY(parentModel);
+        auto order = [&](FileSystemModel *model) {
+            QStringList names;
+            for (int row = 0; row < model->rowCount(); ++row)
+                names << QFileInfo(model->filePath(row)).fileName();
+            return names;
+        };
+        QTRY_COMPARE(order(parentModel),
+                     QStringList({"current", "a_big.txt", "b_small.txt", "c_mid.txt"}));
+
+        // The ruler: the same folder listed by a model sorted on its own.
+        FileSystemModel bySize;
+        bySize.sortByColumn(QStringLiteral("size"), true);
+        bySize.setRootPath(root);
+        QTRY_COMPARE(bySize.rowCount(), 4);
+        const QStringList sizeOrder = order(&bySize);
+        QVERIFY(sizeOrder != order(parentModel));
+
+        QQuickItem *button = app.item("sortButton");
+        QVERIFY(button);
+        QTRY_VERIFY(button->isVisible());
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
+        QTRY_VERIFY(app.item("sortMenu") && app.item("sortMenu")->isVisible());
+        QQuickItem *menu = app.item("sortMenu");
+        QTRY_VERIFY(App::findText(menu, QStringLiteral("Size")));
+        // Its tooltip sat over the menu's first row while the menu was up.
+        QCOMPARE(button->property("tooltip").toString(), QString());
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(App::findText(menu, QStringLiteral("Size"))));
+
+        QTRY_COMPARE(tab->sortBy(), QStringLiteral("size"));
+        QTRY_COMPARE(order(parentModel), sizeOrder);
+        // The button says what the order is now.
+        QTRY_COMPARE(button->property("tooltip").toString(), QStringLiteral("Sort by Size, ascending"));
+
+        // Descending, from the same button.
+        QTRY_VERIFY(!menu->isVisible());
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
+        QTRY_VERIFY(menu->isVisible());
+        QTRY_VERIFY(App::findText(menu, QStringLiteral("Descending")));
+        QTest::mouseClick(app.window, Qt::LeftButton, {},
+                          app.center(App::findText(menu, QStringLiteral("Descending"))));
+        QTRY_COMPARE(tab->sortAscending(), false);
+        bySize.sortByColumn(QStringLiteral("size"), false);
+        QTRY_COMPARE(bySize.rowCount(), 4);
+        QTRY_COMPARE(order(parentModel), order(&bySize));
+    }
+
     // Mount on a locked LUKS / BitLocker drive used to end in an error toast
     // (udisks has no Filesystem.Mount on a container that is still locked). It
     // now asks for the passphrase; a refused one keeps the prompt open with the
