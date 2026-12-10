@@ -74,7 +74,7 @@ HyprFM is a Qt6/QML file manager designed to feel native on Hyprland: lightweigh
 - **Grid view** with adjustable column count (`Ctrl+Scroll` to zoom)
 - **Detailed view** with sortable columns, image/video thumbnails, and folder item counts
 - **Compact view** (`Ctrl+4`): small icons beside filenames, arranged in columns that fill downwards and scroll sideways
-- **Miller columns** (`Ctrl+2`): parent · current · live preview, the macOS Finder favorite
+- **Miller columns** (`Ctrl+2`): parent · current · live preview, the macOS Finder favorite. Right-click works in all three columns: an entry of the parent column, or of a folder listed in the preview column, gets the menu for that entry alone
 - **Sort button** in the toolbar (beside the view switcher) for every view: Name, Size, Date Modified or Type, ascending or descending. In Miller columns it sorts all three columns; the arrow on the button shows the direction
 - **Image and video thumbnails** in detailed and Miller views
 - **Quick preview** (`Space`): full-screen overlay for images, video (poster frame), PDFs, e-books and comics (EPUB, MOBI, AZW/AZW3, FB2, CBZ/CBT, XPS/OXPS, DjVu), text, Markdown and HTML, with a metadata sidebar

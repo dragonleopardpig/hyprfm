@@ -32,6 +32,9 @@ FocusScope {
     signal fileActivated(string filePath, bool isDirectory)
     signal filterKeyPressed(var event)
     signal contextMenuRequested(string filePath, bool isDirectory, point position)
+    // A right-click on an entry of the parent or preview column: the menu for
+    // that one entry, whatever the current column has selected.
+    signal sideContextMenuRequested(string filePath, bool isDirectory, point position)
     signal selectionChanged()
     signal interactionStarted()
     signal transferRequested(var paths, string destinationPath, bool moveOperation)
@@ -437,8 +440,16 @@ FocusScope {
                     id: parentMa
                     anchors.fill: parent
                     hoverEnabled: true
-                    onClicked: {
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: (mouse) => {
                         root.interactionStarted()
+                        if (mouse.button === Qt.RightButton) {
+                            // Used to do nothing: only the current column had a menu.
+                            var mp = parentMa.mapToItem(null, mouse.x, mouse.y)
+                            root.sideContextMenuRequested(parentDelegate.filePath, parentDelegate.isDir,
+                                                          Qt.point(mp.x, mp.y))
+                            return
+                        }
                         parentColumn.forceActiveFocus()
                         if (parentDelegate.isDir) {
                             root.fileActivated(parentDelegate.filePath, true)
@@ -1516,6 +1527,7 @@ FocusScope {
                     // Directory listing
                     ListView {
                         id: previewDirList
+                        objectName: "millerPreviewDirList"
                         anchors.fill: parent
                         visible: previewColumn.previewIsDir
                         model: root.previewListing
@@ -1528,13 +1540,28 @@ FocusScope {
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                         delegate: Item {
+                            id: previewDirDelegate
                             width: previewDirList.width
                             height: 24
 
                             required property int index
                             required property string fileName
+                            required property string filePath
                             required property bool isDir
                             required property string fileIconName
+
+                            // Right button only: a left press still flicks the list.
+                            MouseArea {
+                                id: previewDirMa
+                                anchors.fill: parent
+                                acceptedButtons: Qt.RightButton
+                                onClicked: (mouse) => {
+                                    root.interactionStarted()
+                                    var mp = previewDirMa.mapToItem(null, mouse.x, mouse.y)
+                                    root.sideContextMenuRequested(previewDirDelegate.filePath,
+                                                                  previewDirDelegate.isDir, Qt.point(mp.x, mp.y))
+                                }
+                            }
 
                             Row {
                                 anchors.fill: parent

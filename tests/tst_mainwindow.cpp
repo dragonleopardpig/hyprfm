@@ -312,6 +312,14 @@ class TestMainWindow : public QObject
             return nullptr;
         }
         QPoint center(QQuickItem *it) { return it->mapToScene(QPointF(it->width() / 2, it->height() / 2)).toPoint(); }
+        // A menu fades and scales in after popup(), and is placed a frame
+        // later: an item's centre read before then is not where it ends up.
+        static bool menuSettled(QQuickItem *menu)
+        {
+            QQuickItem *box = menu ? findItem(menu, QStringLiteral("contextMenuContainer")) : nullptr;
+            return box && menu->isVisible() && qFuzzyCompare(box->opacity(), 1.0)
+                && qFuzzyCompare(box->scale(), 1.0);
+        }
         void wheel(const QPoint &pos, const QPoint &angle)
         {
             QWheelEvent ev(pos, window->mapToGlobal(pos), QPoint(), angle,
@@ -2842,6 +2850,7 @@ private slots:
         QTRY_VERIFY2(App::findText(menu, label), "no extract entry for the whole selection");
         QVERIFY(App::findText(menu, QStringLiteral("Extract 2 Archives Here")));
         QVERIFY(App::findText(menu, QStringLiteral("Extract 2 Archives To…")));
+        QTRY_VERIFY(App::menuSettled(menu));
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(App::findText(menu, label)));
 
         QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(dir + "/alpha/alpha.txt"), 20000);
@@ -2957,6 +2966,7 @@ private slots:
         QTRY_VERIFY(app.item("sortMenu") && app.item("sortMenu")->isVisible());
         QQuickItem *menu = app.item("sortMenu");
         QTRY_VERIFY(App::findText(menu, QStringLiteral("Size")));
+        QTRY_VERIFY(App::menuSettled(menu));
         // Its tooltip sat over the menu's first row while the menu was up.
         QCOMPARE(button->property("tooltip").toString(), QString());
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(App::findText(menu, QStringLiteral("Size"))));
@@ -2971,12 +2981,91 @@ private slots:
         QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(button));
         QTRY_VERIFY(menu->isVisible());
         QTRY_VERIFY(App::findText(menu, QStringLiteral("Descending")));
+        QTRY_VERIFY(App::menuSettled(menu));
         QTest::mouseClick(app.window, Qt::LeftButton, {},
                           app.center(App::findText(menu, QStringLiteral("Descending"))));
         QTRY_COMPARE(tab->sortAscending(), false);
         bySize.sortByColumn(QStringLiteral("size"), false);
         QTRY_COMPARE(bySize.rowCount(), 4);
         QTRY_COMPARE(order(parentModel), order(&bySize));
+    }
+
+    // In the Miller view only the current column had a context menu: a
+    // right-click in the parent or preview column did nothing. Each entry
+    // there now has its own menu, acting on that entry alone, not on what the
+    // current column has selected.
+    void testMillerSideColumnsOfferTheirOwnMenus()
+    {
+        App app;
+        QVERIFY(app.load());
+        const QString root = app.home.path() + "/columns";
+        QDir().mkpath(root + "/current/sub");
+        for (const QString &file : {root + "/a.txt", root + "/current/one.txt",
+                                    root + "/current/two.txt", root + "/current/sub/deep.txt"}) {
+            QFile f(file);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+
+        auto *tab = app.tabModel->activeTab();
+        tab->navigateTo(root + "/current");
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(app.item("viewModeButton_miller")));
+
+        auto rowItem = [&](const QString &listName, const QString &path) -> QQuickItem * {
+            QQuickItem *list = app.item(listName);
+            if (!list || !list->isVisible())
+                return nullptr;
+            auto *model = list->property("model").value<FileSystemModel *>();
+            if (!model)
+                return nullptr;
+            for (int row = 0; row < model->rowCount(); ++row) {
+                if (model->filePath(row) != path)
+                    continue;
+                QQuickItem *item = nullptr;
+                QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, row));
+                return item;
+            }
+            return nullptr;
+        };
+
+        // Two files selected in the current column...
+        QTRY_VERIFY(rowItem("millerCurrentColumn", root + "/current/two.txt"));
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(rowItem("millerCurrentColumn", root + "/current/one.txt")));
+        QTest::mouseClick(app.window, Qt::LeftButton, Qt::ControlModifier,
+                          app.center(rowItem("millerCurrentColumn", root + "/current/two.txt")));
+        QVariant selected;
+        QVERIFY(QMetaObject::invokeMethod(app.window, "getSelectedPaths", Q_RETURN_ARG(QVariant, selected),
+                                          Q_ARG(QVariant, QStringLiteral("primary"))));
+        QCOMPARE(selected.toStringList().size(), 2);
+
+        // ...and a right-click on a file of the PARENT column is about that file.
+        QTRY_VERIFY(rowItem("millerParentColumn", root + "/a.txt"));
+        QTest::mouseClick(app.window, Qt::RightButton, {}, app.center(rowItem("millerParentColumn", root + "/a.txt")));
+        QTRY_VERIFY2(app.item("contextMenu") && app.item("contextMenu")->isVisible(),
+                     "no menu for the parent column");
+        QQuickItem *menu = app.item("contextMenu");
+        QCOMPARE(menu->property("targetPath").toString(), root + "/a.txt");
+        QCOMPARE(menu->property("selectedPaths").toStringList(), QStringList{root + "/a.txt"});
+        QTRY_VERIFY(App::findText(menu, QStringLiteral("Copy Path")));
+        QTRY_VERIFY(App::menuSettled(menu));
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(App::findText(menu, QStringLiteral("Copy Path"))));
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), root + "/a.txt");
+        QTRY_VERIFY(!menu->isVisible());
+
+        // The preview column lists a folder chosen in the current column; its
+        // entries have menus too.
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(rowItem("millerCurrentColumn", root + "/current/sub")));
+        QTRY_VERIFY(rowItem("millerPreviewDirList", root + "/current/sub/deep.txt"));
+        QTest::mouseClick(app.window, Qt::RightButton, {},
+                          app.center(rowItem("millerPreviewDirList", root + "/current/sub/deep.txt")));
+        QTRY_VERIFY2(menu->isVisible(), "no menu for the preview column");
+        QCOMPARE(menu->property("targetPath").toString(), root + "/current/sub/deep.txt");
+        QCOMPARE(menu->property("selectedPaths").toStringList(), QStringList{root + "/current/sub/deep.txt"});
+        QTRY_VERIFY(App::findText(menu, QStringLiteral("Copy Path")));
+        QTRY_VERIFY(App::menuSettled(menu));
+        QTest::mouseClick(app.window, Qt::LeftButton, {}, app.center(App::findText(menu, QStringLiteral("Copy Path"))));
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), root + "/current/sub/deep.txt");
+        // The pane stayed where it was.
+        QCOMPARE(tab->currentPath(), root + "/current");
     }
 
     // Mount on a locked LUKS / BitLocker drive used to end in an error toast

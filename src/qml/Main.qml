@@ -4822,6 +4822,17 @@ ApplicationWindow {
     }
 
     function showContextMenuForPane(pane, filePath, isDirectory, position) {
+        root.openPaneContextMenu(pane, filePath, isDirectory, position, false)
+    }
+
+    // An entry outside the pane's own file list (a Miller parent or preview
+    // column): the list's selection is not what the menu acts on; the entry
+    // alone is.
+    function showItemContextMenuForPane(pane, filePath, isDirectory, position) {
+        root.openPaneContextMenu(pane, filePath, isDirectory, position, true)
+    }
+
+    function openPaneContextMenu(pane, filePath, isDirectory, position, onlyThisItem) {
         root.setActivePane(pane)
 
         var currentDir = panePath(pane)
@@ -4830,15 +4841,15 @@ ApplicationWindow {
         menu.targetPath = filePath !== "" ? filePath : currentDir
         menu.targetIsDir = filePath !== "" ? isDirectory : true
         menu.isEmptySpace = (filePath === "")
-        menu.isSearchResult = !menu.isEmptySpace && root.paneShowsSearchResults(pane)
+        menu.isSearchResult = !menu.isEmptySpace && !onlyThisItem && root.paneShowsSearchResults(pane)
         // A folder row offers itself; empty space offers the folder shown,
         // except in Recents and search results, which are not one folder.
         menu.favouritePath = filePath !== ""
             ? (isDirectory ? root.favouriteCandidate(filePath) : "")
             : (root.paneIsRecents(pane) || root.paneSearchMode(pane) ? "" : root.favouriteCandidate(currentDir))
-        var sel = getSelectedPaths(pane)
+        var sel = onlyThisItem ? [] : getSelectedPaths(pane)
         menu.selectedPaths = (sel.length > 1) ? sel : (filePath !== "" ? [filePath] : [])
-        var selectedItems = getSelectedItems(pane)
+        var selectedItems = onlyThisItem ? [] : getSelectedItems(pane)
         menu.selectedDirectoryPaths = selectedItems.filter(item => item.isDir).map(item => item.path)
         menu.selectedFolderPaths = selectedItems.length === 2
                 && selectedItems[0].isDir && selectedItems[1].isDir
@@ -5237,6 +5248,8 @@ ApplicationWindow {
                                 }
                                 onContextMenuRequested: (filePath, isDirectory, position) =>
                                     root.showContextMenuForPane("primary", filePath, isDirectory, position)
+                                onSideContextMenuRequested: (filePath, isDirectory, position) =>
+                                    root.showItemContextMenuForPane("primary", filePath, isDirectory, position)
                                 onSortRequested: (column, ascending) => {
                                     root.setActivePane("primary")
                                     root.applySortChange(column, ascending)
@@ -5360,6 +5373,8 @@ ApplicationWindow {
                                     }
                                     onContextMenuRequested: (filePath, isDirectory, position) =>
                                         root.showContextMenuForPane("secondary", filePath, isDirectory, position)
+                                    onSideContextMenuRequested: (filePath, isDirectory, position) =>
+                                        root.showItemContextMenuForPane("secondary", filePath, isDirectory, position)
                                     onSortRequested: (column, ascending) => {
                                         root.setActivePane("secondary")
                                         root.applySortChange(column, ascending)
